@@ -223,6 +223,8 @@ function LaneOf({
  *   "Analyse this race" follows as the quiet action.
  * - With none, the goal was edited or no report is stored on it, and "Analyse this race" is the
  *   way on.
+ *
+ * When a stop ended every run, the race has no result, so "Analyse this race" is not offered.
  */
 export function RaceView({
   task,
@@ -275,6 +277,8 @@ export function RaceView({
   const stoppedCount = lanes.filter((lane) => stopped(lane.view)).length;
   // The runs that count: a stopped run is no result.
   const counted = runs.length - stoppedCount;
+  // A race whose every run was stopped has no result to analyse: the Analyst would only refuse.
+  const analysable = counted > 0;
   // The result line's clauses after its k/n: "got through", then how many were stopped and how
   // many streams were lost, each only when there are any.
   const resultClauses = [
@@ -329,7 +333,9 @@ export function RaceView({
               />
             ) : null}
             {!over ? null : reportTask === undefined ? (
-              <AnalyseLink taskId={task.id} variant="default" size="default" />
+              analysable ? (
+                <AnalyseLink taskId={task.id} variant="default" size="default" />
+              ) : null
             ) : (
               <Link
                 to="/report/$taskId"
@@ -360,7 +366,7 @@ export function RaceView({
                   </>
                 )}
               </p>
-              {reportTask === undefined ? null : (
+              {reportTask === undefined || !analysable ? null : (
                 <AnalyseLink taskId={task.id} variant="ghost" size="sm" />
               )}
             </div>

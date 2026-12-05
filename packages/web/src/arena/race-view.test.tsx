@@ -666,6 +666,25 @@ describe("around the lanes", () => {
     expect(resultLineOf(html)?.text).toBe("0/1 got through");
   });
 
+  test("once every run was stopped, Analyse this race is not offered, on a goal with a stored report or none: the Analyst would refuse", () => {
+    const kai: StartedRun = { id: "run_kai-hard-1", profileId: "prof_kai", seed: vera.seed };
+    // Vera's run ended under way, and Kai's was dropped before it started.
+    const snapshot: RaceSnapshot = {
+      events: new Map([
+        [vera.id, stoppedUnderWay],
+        [kai.id, [droppedBy(kai)]],
+      ]),
+      streams: new Map(),
+    };
+    const unreported = renderRace([vera, kai], snapshot, { unreported: true });
+    expect(resultLineOf(unreported)?.text).toBe("2 stopped");
+    expect(stripLinkOf(unreported, "Analyse this race")).toBeUndefined();
+    expect(stripLinkOf(unreported, "See the report")).toBeUndefined();
+    const reported = renderRace([vera, kai], snapshot);
+    expect(stripLinkOf(reported, "Analyse this race")).toBeUndefined();
+    expect(stripLinkOf(reported, "See the report")?.href).toBe(`/report/${hardTask.id}`);
+  });
+
   test("once the race is over, a line says how many got through, k/n in mono, and how many streams were lost", () => {
     const ada: StartedRun = { id: "run_ada-hard-1", profileId: "prof_ada", seed: vera.seed };
     const adaThrough = eventsOf(ada, endedBy("success"));

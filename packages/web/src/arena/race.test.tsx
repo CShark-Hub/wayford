@@ -998,7 +998,7 @@ describe("runs a stop ended under way (#6)", () => {
   });
 });
 
-describe("stillWaiting and underWay: the runs a stop drops, and those it leaves to run on (#6)", () => {
+describe("stillWaiting and underWay: the runs a stop drops, and those it stops after their current step (#6)", () => {
   const milo: StartedRun = { id: "run_milo-race-1", profileId: "prof_milo", seed: SEED };
   const zoya: StartedRun = { id: "run_zoya-race-1", profileId: "prof_zoya", seed: SEED };
   const five = [ada, kai, vera, milo, zoya];
