@@ -68,6 +68,23 @@ function endedBy(outcome: string, limit?: RunLimit): RunEvent[] {
   return [...beforeEnd, end];
 }
 
+/**
+ * Vera's run as a stop ends it under way (#6): steps 0 to 2 as the fixture took them, the last a
+ * double click that landed, then the `runFinished` `cancelled` the loop sends at the top of step 3,
+ * pointing at step 2, the last step it observed. Step 2 ended at 9.5 s on the wall clock, 11.1 s on
+ * the simulated one.
+ */
+const stoppedUnderWay: RunEvent[] = [
+  ...upTo(12),
+  RunEvent.parse({
+    ...finished,
+    stepIndex: 2,
+    timestamp: "2026-09-22T10:00:09.500Z",
+    outcome: "cancelled",
+    durationMs: 9500,
+  }),
+];
+
 /** The hard goal as the check hands it back for a race: the same goal, on a task minted for it. */
 const raceTask: Task = { ...hardTask, id: "task_minted-for-race" };
 
@@ -588,15 +605,16 @@ describe("around the lanes", () => {
     return attributesOf(tag);
   }
 
-  test("New race is open while the race runs, and says the runs go on and a new race queues", () => {
+  test("New race is open while the race runs, and says the runs go on, and a new race queues behind them unless the race is stopped", () => {
     const running = render(upTo(8));
     const open = newRace(running);
     // Several races can run at once (issue #194): the button never waits.
     expect(open).not.toHaveProperty("disabled");
     expect(open["data-variant"]).toBe("outline");
+    // A stop ends the runs under way after their step, so a new race waits on them no longer (#6).
     expect(running).toMatch(
       new RegExp(
-        `id="${open["aria-describedby"]}"[^>]*>io keeps running this race, and the Race tab brings you back to it\\. A new race queues its runs behind these\\.<`,
+        `id="${open["aria-describedby"]}"[^>]*>io keeps running this race, and the Race tab brings you back to it\\. A new race queues behind it unless you stop it\\.<`,
       ),
     );
 
@@ -693,7 +711,7 @@ describe("around the lanes", () => {
     }
   });
 
-  test("the k/n line leaves stopped runs out: n counts the rest, N stopped comes before any streams lost, and stands alone when every run was stopped", () => {
+  test("the k/n line leaves stopped runs out, dropped or ended under way: n counts the rest, N stopped comes before any streams lost, and stands alone when every run was stopped", () => {
     const ada: StartedRun = { id: "run_ada-hard-1", profileId: "prof_ada", seed: vera.seed };
     const kai: StartedRun = { id: "run_kai-hard-1", profileId: "prof_kai", seed: vera.seed };
     const milo: StartedRun = { id: "run_milo-hard-1", profileId: "prof_milo", seed: vera.seed };
@@ -712,6 +730,19 @@ describe("around the lanes", () => {
           streams: new Map(),
         },
         "1/2 got through, 2 stopped",
+      ],
+      [
+        "one through, one stopped under way, one dropped",
+        [ada, vera, kai],
+        {
+          events: new Map([
+            [ada.id, adaThrough],
+            [vera.id, stoppedUnderWay],
+            [kai.id, [droppedBy(kai)]],
+          ]),
+          streams: new Map(),
+        },
+        "1/1 got through, 2 stopped",
       ],
       [
         "one through, one stopped, one stream lost",
@@ -924,6 +955,41 @@ describe("a race drawn from its runs' records", () => {
     expect(runLinkOf(stored)).toBeUndefined();
   });
 
+  test("a run a stop ended under way: Stopped, its steps kept, its detail says it was stopped with the race, live and from its stored record", () => {
+    const live = render(stoppedUnderWay, "ended");
+    const stored = renderStored([vera], () => storedLane(runResultFromEvents(stoppedUnderWay)));
+    for (const [what, html] of [
+      ["live", live],
+      ["stored", stored],
+    ] as const) {
+      // "Stopped at step N" is the lane as it stands: the word beside the steps it took, a pip each.
+      expect(standingOf(html), what).toBe("Stopped | 0:11.1 | 3 steps");
+      expect(trackLabelOf(html), what).toBe("3 steps: click, scroll, doubleClick, stopped");
+      expect(tileOf(html, vera), what).toContain('data-end="stopped"');
+      // A person ended it, and its steps are evidence, not a result. Neutral, never fault.
+      expect(detailOf(html), what).toStrictEqual({
+        text: "Stopped with the race: the steps it took are kept",
+        classes: expect.arrayContaining(["text-ink-2"]),
+      });
+      expect(tileOf(html, vera), what).not.toContain("text-fault");
+      expect(tileText(html), what).not.toContain("Never started");
+      // The stop was no decision of hers: no state, dimmed, as a run a stop dropped.
+      expect(avatarOf(html), what).not.toHaveProperty("data-state");
+      expect(avatarTileOf(html).class, what).toContain("opacity-50");
+      expect(tileOf(html, vera), what).not.toContain('data-part="state"');
+      // io stored the run it started, so the lane links to its run detail.
+      expect(runLinkOf(html), what).toStrictEqual({
+        href: `/runs/${vera.id}`,
+        text: "See the run →",
+      });
+      expect(finishLines(html), what).toStrictEqual(["– Vera Stopped 0:11.1"]);
+      // A stopped run is no result: the k/n leaves it out.
+      expect(resultLineOf(html)?.text, what).toBe("1 stopped");
+    }
+    // The stored lane reads as the live lane did at its end.
+    expect(narrationOf(stored)).toBe(narrationOf(live));
+  });
+
   test("on several seeds, the strip names every seed and each lane its persona's seed", () => {
     const second: StartedRun = { ...vera, id: "run_vera-hard-2", seed: 7 };
     const html = renderStored([vera, second], () => UNSTORED_LANE, [vera.seed, second.seed]);
@@ -939,6 +1005,17 @@ describe("Stop race (#6)", () => {
   /** Ada is under way at her step 1, and Vera still waits for a slot: her stream brought nothing. */
   const waiting: RaceSnapshot = {
     events: new Map([[ada.id, eventsOf(ada, upTo(8))]]),
+    streams: new Map(),
+  };
+  /**
+   * Both runs under way, the common case on the Race screen, which queues no run: Ada at her step
+   * 1, Vera observing her step 3. Neither waits for a slot.
+   */
+  const allUnderWay: RaceSnapshot = {
+    events: new Map([
+      [ada.id, eventsOf(ada, upTo(8))],
+      [vera.id, upTo(13)],
+    ]),
     streams: new Map(),
   };
   /** The race over: Ada got through, and Vera's stream brought the end of her drop. */
@@ -962,7 +1039,7 @@ describe("Stop race (#6)", () => {
     };
   }
 
-  test("sits after New race while the race runs and a run waits for a slot: outlined, opening a dialog", () => {
+  test("sits after New race while the race runs: outlined, opening a dialog", () => {
     const html = renderRace(runs, waiting, { stop: offer() });
     const stop = attributesOf(buttonTag(html, "Stop race") ?? "");
     expect(stop).toMatchObject({
@@ -974,18 +1051,23 @@ describe("Stop race (#6)", () => {
     const header = headerOf(html);
     expect(header.indexOf(">New race<")).toBeGreaterThan(-1);
     expect(header.indexOf(">New race<")).toBeLessThan(header.indexOf(">Stop race<"));
-    // New race keeps its look and its note: the runs under way finish, so a new race still queues.
+    // New race keeps its look, and its note says a stop is the other way to end what it queues
+    // behind.
     expect(attributesOf(buttonTag(html, "New race") ?? "")["data-variant"]).toBe("outline");
-    expect(lineOf(html)).toContain("A new race queues its runs behind these.");
+    expect(lineOf(html)).toContain("A new race queues behind it unless you stop it.");
     // Nothing failed, so nothing is alerted.
     expect(html).not.toContain('role="alert"');
   });
 
-  test("shows only with a stop to offer, a run still waiting, and the race not over", () => {
+  test("shows only with a stop to offer and the race not over", () => {
     expect(buttonTag(renderRace(runs, waiting), "Stop race")).toBeUndefined();
-    expect(
-      buttonTag(renderRace(runs, waiting, { stop: offer({ waiting: 0 }) }), "Stop race"),
-    ).toBeUndefined();
+    // No run waits for a slot: every run is under way, and the stop ends each after its step.
+    expect(raceOver(runs, allUnderWay)).toBe(false);
+    const html = renderRace(runs, allUnderWay, { stop: offer({ running: 2, waiting: 0 }) });
+    const stop = attributesOf(buttonTag(html, "Stop race") ?? "");
+    expect(stop).toMatchObject({ "aria-haspopup": "dialog", "data-variant": "outline" });
+    expect(stop).not.toHaveProperty("disabled");
+    // Once every run has ended there is nothing left to stop.
     expect(raceOver(runs, over)).toBe(true);
     expect(buttonTag(renderRace(runs, over, { stop: offer() }), "Stop race")).toBeUndefined();
   });
@@ -999,7 +1081,8 @@ describe("Stop race (#6)", () => {
   });
 
   test("a stop io did not confirm: an alert in fault under the buttons, which says how to see where the race stands", () => {
-    const error = "io answered 500: 1 run stopped, but the stop could not be recorded";
+    const error =
+      "io answered 500: 1 run under way and 1 waiting for a slot were stopped, but the stop could not be recorded";
     for (const [what, snapshot] of [
       ["running", waiting],
       // The runs may have been dropped all the same: the line stays once the race is over.

@@ -559,6 +559,31 @@ function cutOffBy(limit: RunLimit): RunEvent[] {
   return [...overBudget.slice(0, -1), RunEvent.parse({ ...overBudget.at(-1), limit })];
 }
 
+/**
+ * Vera's fixture run as a stop ends it under way (#6): her steps up to `last` as the fixture took
+ * them, then the `runFinished` `cancelled` the loop sends at the top of the next step, 500 ms after
+ * that step's last event, pointing at `last`, the last step it observed. With no `last` the stop
+ * came before step 0: the run started, took no step, and its end points at step 0.
+ */
+function stoppedAfter(last: number | undefined): RunEvent[] {
+  const taken =
+    last === undefined
+      ? runEventFixtures.slice(0, 1)
+      : beforeEnd.filter((event) => event.stepIndex <= last);
+  const start = fixtureEvent(0).timestamp;
+  const at = shifted(taken.at(-1)?.timestamp ?? start, 500);
+  return [
+    ...taken,
+    RunEvent.parse({
+      ...finished,
+      stepIndex: last ?? 0,
+      timestamp: at,
+      outcome: "cancelled",
+      durationMs: Date.parse(at) - Date.parse(start),
+    }),
+  ];
+}
+
 /** `demoRace`'s events for `run`. */
 function demoEventsOf(run: StartedRun): readonly RunEvent[] {
   const events = demoRace.events.get(run.id);
@@ -767,13 +792,17 @@ describe("laneOutcome", () => {
 describe("storedLane: a finished run's lane from its stored record", () => {
   /**
    * Every way a run ends: through, crashed mid-run, gave up after wasted steps, over budget as
-   * recorded before #196, and out of time. A step-cap end needs as many steps as the fixture's cap
-   * of 20, so the clock stands for a budget run out that names its limit.
+   * recorded before #196, out of time, and stopped under way (#6), after a step that landed, after
+   * a wasted one, and before its first. A step-cap end needs as many steps as the fixture's cap of
+   * 20, so the clock stands for a budget run out that names its limit.
    */
   const ENDINGS: [string, readonly RunEvent[]][] = [
     ...RACE.map(({ run, events }): [string, readonly RunEvent[]] => [run.id, events]),
     ["over budget", overBudget],
     ["out of time", cutOffBy("clock")],
+    ["stopped after a step that landed", stoppedAfter(1)],
+    ["stopped after a wasted step", stoppedAfter(3)],
+    ["stopped before its first step", stoppedAfter(undefined)],
   ];
 
   test("draws what the live lane drew at the run's end: pips, steps, clock, state, narration, screenshot, outcome word", () => {
@@ -892,6 +921,80 @@ describe("a run a stop dropped from io's queue before it started (#6)", () => {
       ...live,
       view: { ...view, ended: { outcome: "cancelled" } },
     });
+  });
+});
+
+describe("runs a stop ended under way (#6)", () => {
+  test("each stream brings its steps, then its runFinished cancelled once its step ends: the avatars idle, each lane Stopped with the steps it took and stored, listed with its time and no place, and the race over", () => {
+    const snapshots: RaceSnapshot[] = [];
+    followRace(runs, (snapshot) => snapshots.push(snapshot));
+    const latest = () => {
+      const snapshot = snapshots.at(-1);
+      if (snapshot === undefined) throw new Error("followRace handed out no snapshot");
+      return snapshot;
+    };
+    for (const run of runs) sourceOf(run).emit("open");
+    // Ada stops once her scroll at step 1 has landed, Kai once his step 3 was wasted, and Vera
+    // before her step 0: she had started, and took no step.
+    const streams: [StartedRun, RunEvent[]][] = [
+      [ada, rewritten(stoppedAfter(1), ada, 0)],
+      [kai, rewritten(stoppedAfter(3), kai, 0)],
+      [vera, rewritten(stoppedAfter(undefined), vera, 0)],
+    ];
+    // Until the stop, each stream brings its steps and no end: every run is under way.
+    for (const [run, events] of streams) {
+      for (const [index, event] of events.slice(0, -1).entries()) deliver({ run, event, index });
+    }
+    expect(underWay(runs, [], latest())).toStrictEqual(runs);
+    expect(raceOver(runs, latest())).toBe(false);
+
+    // The stop: each run ends at the top of its next step, and its stream ends there, not lost.
+    for (const [run, events] of streams) {
+      const end = events.at(-1);
+      if (end === undefined) throw new Error(`no end for ${run.id}`);
+      deliver({ run, event: end, index: events.length - 1 });
+    }
+    const snapshot = latest();
+    expect([...snapshot.streams.values()]).toStrictEqual(["ended", "ended", "ended"]);
+    expect(underWay(runs, [], snapshot)).toStrictEqual([]);
+    expect(raceOver(runs, snapshot)).toBe(true);
+
+    // Stopping was no decision of theirs: each avatar idle, as a dropped run's. Each lane keeps the
+    // steps its run took, its last a landed or a wasted one, and io stored the run it started.
+    const lanes = runs.map((run) => liveLane(snapshot, run.id));
+    expect(
+      lanes.map(({ view, lost, steps, stored }) => [
+        view.state,
+        laneOutcome(view, lost),
+        steps,
+        stored,
+        lost,
+      ]),
+    ).toStrictEqual([
+      ["idle", "stopped", "2 steps", true, false],
+      ["idle", "stopped", "4 steps", true, false],
+      ["idle", "stopped", "0 steps", true, false],
+    ]);
+    expect(lanes.map(({ pips }) => pips)).toStrictEqual([
+      [CLICK, SCROLL],
+      [CLICK, SCROLL, DOUBLE_CLICK, WASTED],
+      [],
+    ]);
+
+    // Listed by the simulated time of the steps each took, Vera's none last, and none numbered:
+    // a stopped run is no result.
+    const views = viewsOf(snapshot.events);
+    expect(finishOrder(runs, views)).toStrictEqual([
+      { run: ada, place: 1, state: "idle", simulatedMs: 7302 },
+      { run: kai, place: 2, state: "idle", simulatedMs: 13_776 },
+      { run: vera, place: 3, state: "idle", simulatedMs: undefined },
+    ]);
+    expect(throughPlaces(runs, views)).toStrictEqual(new Map());
+    expect(finishLines(render(snapshot))).toStrictEqual([
+      "– Ada Stopped 0:07.3",
+      "– Kai Stopped 0:13.8",
+      "– Vera Stopped —",
+    ]);
   });
 });
 

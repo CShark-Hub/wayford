@@ -1,8 +1,8 @@
 /**
  * Stop race (#6): the button that stops a race, the confirmation it opens, and the lines that tell
- * of a stop on a screen with no lanes. A stop drops the race's runs still waiting for a slot, which
- * never start and count nowhere, and leaves the runs under way to finish (`cancelRace` in
- * `api/races.ts`).
+ * of a stop on a screen with no lanes. A stop ends every run of the race (`cancelRace` in
+ * `api/races.ts`): a run under way stops after its current step, and keeps the steps it took, and a
+ * run still waiting for a slot never starts. A stopped run is no result, so it counts nowhere.
  *
  * The confirmation is Radix's `AlertDialog`: the settings dialog's `Dialog` with
  * `role="alertdialog"`, from the same `radix-ui`, drawn with the settings dialog's own overlay and
@@ -19,53 +19,55 @@ import { AlertDialog } from "radix-ui";
 import { type RefObject, useRef } from "react";
 import { DIALOG_CONTENT, DIALOG_OVERLAY } from "#components/settings-dialog";
 import { Button } from "#components/ui/button";
+import type { RaceStop } from "../api/races.js";
 import { count } from "../components/outcome-words.js";
 
-/** How many runs a stop drops and how many it leaves to finish, when the screen can tell. */
+/** How many runs a stop ends under way and how many it drops unstarted, when the screen can tell. */
 type Counts = {
-  /** The runs still waiting for a slot; undefined on a screen that follows no stream. */
-  waiting?: number | undefined;
   /** The runs already under way; undefined on a screen that follows no stream. */
   running?: number | undefined;
+  /** The runs still waiting for a slot; undefined on a screen that follows no stream. */
+  waiting?: number | undefined;
 };
 
 /**
- * The confirmation's words, a view of its props alone: what a stop does to the runs still waiting
- * for a slot and to the runs under way, then that a stopped run never counts. With counts, as the
- * lanes give them, each sentence names its own, and the one on runs under way is left out when
- * none is. Without, as on a screen that follows no stream, each says it of runs in general.
+ * The confirmation's words, a view of its props alone: what a stop does to the runs under way and
+ * to the runs still waiting for a slot, in that order, then that a stopped run never counts. With
+ * counts, as the lanes give them, each sentence names its own, and one whose count is 0 is left
+ * out: on the Race screen, most stops find no run waiting. Without, as on a screen that follows no
+ * stream, each says it of runs in general.
  */
-export function StopRaceBody({ waiting, running }: Counts) {
-  const left =
+export function StopRaceBody({ running, waiting }: Counts) {
+  const underWay =
     running === undefined
-      ? "Runs already under way finish, and their results count."
+      ? "Runs under way stop after their current step, and keep the steps they took."
       : running === 0
         ? undefined
         : running === 1
-          ? "1 run already under way finishes, and its result counts."
-          : `${count(running, "run")} already under way finish, and their results count.`;
-  return [
-    `${waiting === undefined ? "Runs" : count(waiting, "run")} still waiting for a slot won't start.`,
-    left,
-    "A stopped run never counts toward results.",
-  ]
+          ? "1 run under way stops after its current step, and keeps the steps it took."
+          : `${count(running, "run")} under way stop after their current step, and keep the steps they took.`;
+  const queued =
+    waiting === 0
+      ? undefined
+      : `${waiting === undefined ? "Runs" : count(waiting, "run")} still waiting for a slot won't start.`;
+  return [underWay, queued, "A stopped run never counts toward results."]
     .filter((sentence) => sentence !== undefined)
     .join(" ");
 }
 
 /**
- * "Stop race" and the confirmation it opens, with `waiting` and `running` as its counts if the
+ * "Stop race" and the confirmation it opens, with `running` and `waiting` as its counts if the
  * screen has them. "Stop race" in the dialog calls `onConfirm`; "Keep running" and Esc call
  * nothing. While `pending`, the trigger reads "Stopping…" and cannot be pressed.
  *
  * Closed by "Keep running" or Esc, the dialog hands focus back to the trigger, as Radix does.
  * Closed by "Stop race", it hands focus to `returnFocusTo`'s element, when the screen names one:
- * the trigger cannot take focus while the stop is pending, and is gone once nothing waits, so
+ * the trigger cannot take focus while the stop is pending, and is gone once the race is over, so
  * focus would fall to the page's body.
  */
 export function StopRace({
-  waiting,
   running,
+  waiting,
   pending,
   onConfirm,
   returnFocusTo,
@@ -98,7 +100,7 @@ export function StopRace({
         >
           <AlertDialog.Title className="title text-ink">Stop this race?</AlertDialog.Title>
           <AlertDialog.Description className="body text-pretty text-ink-2">
-            <StopRaceBody waiting={waiting} running={running} />
+            <StopRaceBody running={running} waiting={waiting} />
           </AlertDialog.Description>
           <div className="flex justify-end gap-(--space-2)">
             {/* The dialog opens on it: `AlertDialog` focuses its Cancel. */}
@@ -126,23 +128,36 @@ export function StopRace({
 }
 
 /**
- * What a screen with no lanes (`TooManyToFollow`) says of a race whose record names a stop:
- * `dropped` runs never started, and the runs under way finish.
+ * What a screen with no lanes (`TooManyToFollow`) says of a race whose record names a stop: the
+ * `dequeued` runs it dropped never started, when it dropped any, and the runs under way stop after
+ * their current step. The record names no run under way, since each keeps its own record, so the
+ * line counts none.
  */
-export function stopRecordLine(dropped: number): string {
-  return `Stopped: ${count(dropped, "run")} never started. The runs under way finish.`;
+export function stopRecordLine(dequeued: number): string {
+  return dequeued === 0
+    ? "Stopped: the runs under way stop after their current step."
+    : `Stopped: ${count(dequeued, "run")} never started, and the runs under way stop after their current step.`;
 }
 
 /**
- * What a screen with no lanes says once io answered its stop: `dequeued` runs won't start, or, at
- * 0, that nothing was stopped. That is true of both answers that drop no run: the 202 once each run
- * io had listed as waiting took a slot, and the 200 on a race that finished meanwhile, which has no
- * run under way left to finish.
+ * What a screen with no lanes says once io answered its stop: how many runs under way stop after
+ * their current step, then how many waiting for a slot won't start, each only when io counted any.
+ * With neither, that nothing was left to stop. That is true of both answers that stop no run: the
+ * 202 on a race whose runs had all ended or were already stopping or closing out, and the 200 on a
+ * race that finished meanwhile.
  */
-export function stopAnswerLine(dequeued: number): string {
-  return dequeued === 0
-    ? "No run was still waiting for a slot, so nothing was stopped."
-    : `Stopped: ${count(dequeued, "run")} waiting for a slot won't start. The runs under way finish.`;
+export function stopAnswerLine({ stopped, dequeued }: RaceStop): string {
+  const clauses = [
+    stopped === 0
+      ? undefined
+      : stopped === 1
+        ? "1 run under way stops after its current step"
+        : `${count(stopped, "run")} under way stop after their current step`,
+    dequeued === 0 ? undefined : `${count(dequeued, "run")} waiting for a slot won't start`,
+  ].filter((clause) => clause !== undefined);
+  return clauses.length === 0
+    ? "Nothing was left to stop: every run had ended or was already stopping."
+    : `Stopped: ${clauses.join(", and ")}.`;
 }
 
 /**

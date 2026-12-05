@@ -241,21 +241,47 @@ describe("/race/$raceId: one race, by the id io gave it", () => {
     expect(buttonTag(html, "New race")).not.toMatch(/ disabled=""/);
     // No start panel on a race's URL.
     expect(buttonTag(html, "Start the race")).toBeUndefined();
-    // No run waits for a slot, so a stop would drop nothing.
-    expect(buttonTag(html, "Stop race")).toBeUndefined();
   });
 
-  test("a race io still runs with a run waiting for a slot offers Stop race, after New race", async () => {
-    const race: Race = { ...raceOf("running"), waiting: [vera.id] };
+  test("a race io still runs offers Stop race, after New race, whether a run waits for a slot or none does", async () => {
+    // io listed no run as waiting, so each counts as under way, the common case on the Race screen;
+    // or Vera's run still waits for a slot. Either way a stop has runs to end (#6).
+    for (const waiting of [[], [vera.id]]) {
+      const race: Race = { ...raceOf("running"), waiting };
+      const html = await renderPath("/race/race_vera-ada", (client) =>
+        client.setQueryData(raceQuery("race_vera-ada").queryKey, race),
+      );
+      const stop = attributesOf(buttonTag(html, "Stop race") ?? "");
+      expect(stop, `${waiting.length} waiting`).toMatchObject({
+        "aria-haspopup": "dialog",
+        "data-variant": "outline",
+      });
+      expect(stop, `${waiting.length} waiting`).not.toHaveProperty("disabled");
+      expect(html.indexOf(">New race<")).toBeLessThan(html.indexOf(">Stop race<"));
+      expect(buttonTag(html, "Stopping…")).toBeUndefined();
+      // Both lanes still wait in a static render, which opens no stream.
+      expect(lineOf(tileOf(html, vera))).toContain("Waiting");
+    }
+  });
+
+  test("a race opened again after its stop reads Stopping… and offers no second stop", async () => {
+    // Its runs were all under way, so the stop dropped none, and each finishes its step before it
+    // ends: io still runs the race. Its record says a stop was confirmed, and a second would stop
+    // nothing.
+    const race: Race = {
+      ...raceOf("running"),
+      cancelled: { at: "2026-10-07T09:01:00.000Z", dequeued: [] },
+    };
     const html = await renderPath("/race/race_vera-ada", (client) =>
       client.setQueryData(raceQuery("race_vera-ada").queryKey, race),
     );
-    const stop = attributesOf(buttonTag(html, "Stop race") ?? "");
-    expect(stop).toMatchObject({ "aria-haspopup": "dialog", "data-variant": "outline" });
-    expect(stop).not.toHaveProperty("disabled");
-    expect(html.indexOf(">New race<")).toBeLessThan(html.indexOf(">Stop race<"));
-    // Both lanes still wait in a static render, which opens no stream.
-    expect(lineOf(tileOf(html, vera))).toContain("Waiting");
+    expect(buttonTag(html, "Stop race")).toBeUndefined();
+    const stopping = attributesOf(buttonTag(html, "Stopping…") ?? "");
+    expect(stopping).toHaveProperty("disabled");
+    expect(stopping["data-variant"]).toBe("outline");
+    // Still followed live: the lanes end through their streams.
+    expect(html).toContain('data-source="live"');
+    expect(html).not.toContain('role="alert"');
   });
 
   test("a finished race: each lane from its run's record, and a run io never stored as such", async () => {
@@ -336,40 +362,53 @@ describe("/race/$raceId: one race, by the id io gave it", () => {
     );
     expect(html).not.toContain("<article");
     expect(buttonTag(html, "New race")).not.toMatch(/ disabled=""/);
-    // No run waits for a slot and none was stopped: nothing to offer, nothing to tell.
-    expect(buttonTag(html, "Stop race")).toBeUndefined();
+    // No stop was asked for or recorded: nothing to tell.
     expect(lineOf(html)).not.toContain("Stopped");
   });
 
-  test("TooManyToFollow shows Stop race while a run waits", async () => {
-    const race: Race = { ...raceOf("running"), runs: six, waiting: lastTwo };
-    const html = await renderPath("/race/race_vera-ada", (client) =>
-      client.setQueryData(raceQuery("race_vera-ada").queryKey, race),
-    );
-    const stop = attributesOf(buttonTag(html, "Stop race") ?? "");
-    expect(stop).toMatchObject({ "aria-haspopup": "dialog", "data-variant": "outline" });
-    expect(stop).not.toHaveProperty("disabled");
-    expect(html.indexOf(">New race<")).toBeLessThan(html.indexOf(">Stop race<"));
-    expect(lineOf(html)).not.toContain("Stopped");
-    expect(html).not.toContain('role="alert"');
+  test("TooManyToFollow shows Stop race while the race runs", async () => {
+    // Drawn only for a running race, whose runs a stop ends, whether or not one waits for a slot.
+    for (const waiting of [[], lastTwo]) {
+      const race: Race = { ...raceOf("running"), runs: six, waiting };
+      const html = await renderPath("/race/race_vera-ada", (client) =>
+        client.setQueryData(raceQuery("race_vera-ada").queryKey, race),
+      );
+      const stop = attributesOf(buttonTag(html, "Stop race") ?? "");
+      expect(stop, `${waiting.length} waiting`).toMatchObject({
+        "aria-haspopup": "dialog",
+        "data-variant": "outline",
+      });
+      expect(stop, `${waiting.length} waiting`).not.toHaveProperty("disabled");
+      expect(html.indexOf(">New race<")).toBeLessThan(html.indexOf(">Stop race<"));
+      expect(lineOf(html)).not.toContain("Stopped");
+      expect(html).not.toContain('role="alert"');
+    }
   });
 
-  test("TooManyToFollow shows the stop record, and no button", async () => {
-    const race: Race = {
-      ...raceOf("running"),
-      runs: six,
-      cancelled: { at: "2026-10-07T09:01:00.000Z", dequeued: lastTwo },
-    };
-    const html = await renderPath("/race/race_vera-ada", (client) =>
-      client.setQueryData(raceQuery("race_vera-ada").queryKey, race),
-    );
-    expect(statusLines(html)).toStrictEqual([
-      "Stopped: 2 runs never started. The runs under way finish.",
-    ]);
-    // Beside New race, under the paragraph.
-    expect(html.indexOf(">New race<")).toBeLessThan(html.indexOf("Stopped: 2 runs"));
-    // Nothing waits after a stop, so there is nothing more to stop.
-    expect(buttonTag(html, "Stop race")).toBeUndefined();
+  test("TooManyToFollow shows the stop record, and no button: the runs it dropped, if any, and that the runs under way stop", async () => {
+    for (const [dequeued, line] of [
+      [
+        lastTwo,
+        "Stopped: 2 runs never started, and the runs under way stop after their current step.",
+      ],
+      // Every run was under way when the stop came, so it dropped none.
+      [[], "Stopped: the runs under way stop after their current step."],
+    ] as const) {
+      const race: Race = {
+        ...raceOf("running"),
+        runs: six,
+        cancelled: { at: "2026-10-07T09:01:00.000Z", dequeued: [...dequeued] },
+      };
+      const html = await renderPath("/race/race_vera-ada", (client) =>
+        client.setQueryData(raceQuery("race_vera-ada").queryKey, race),
+      );
+      expect(statusLines(html)).toStrictEqual([line]);
+      // Beside New race, under the paragraph.
+      expect(html.indexOf(">New race<")).toBeLessThan(html.indexOf("Stopped:"));
+      // The stop reached every run of the race, so a second would stop nothing.
+      expect(buttonTag(html, "Stop race")).toBeUndefined();
+      expect(buttonTag(html, "Stopping…")).toBeUndefined();
+    }
   });
 
   test("an id io keeps no race under: says so, and leads back to the races", async () => {

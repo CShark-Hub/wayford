@@ -777,7 +777,7 @@ describe("the footer", () => {
 
   test("the runs left out, zero terms dropped, then the closures with their lead-in", async () => {
     expect(footerLines(await render("/report/task_past-order", HARD)).slice(1)).toEqual([
-      "Left out: 2 older runs, 3 runs on the llm backend.",
+      "Left out: 2 older runs, 3 runs on the llm backend, 1 stopped run.",
       "Closed with no evidence step:",
       "Vera · route B · /account · button “More options” · P4 · 3 seeds",
       "Vera · route C · /settings · link “Your data” · P4 · 3 seeds",
@@ -787,8 +787,38 @@ describe("the footer", () => {
   test("on a report of the llm backend, the runs left out are on jev", async () => {
     const report = Report.parse({ ...HARD, backend: "llm" });
     expect(footerLines(await render("/report/task_past-order", report))[1]).toBe(
-      "Left out: 2 older runs, 3 runs on the jev backend.",
+      "Left out: 2 older runs, 3 runs on the jev backend, 1 stopped run.",
     );
+  });
+
+  test("the left-out line names stopped runs: after the sweep runs, and none at 0 or on a report stored before #6, which has no count", async () => {
+    /** The hard goal's report with `counts` as what it left out, any count not given 0. */
+    const leftOut = (counts: Partial<Report["leftOut"]>) =>
+      Report.parse({
+        ...HARD,
+        leftOut: { olderRuns: 0, otherBackend: 0, sweepRuns: 0, ...counts },
+      });
+    /** The footer's lines, the time's left off. */
+    const linesOf = async (report: Report) =>
+      footerLines(await render("/report/task_past-order", report)).slice(1);
+
+    // The hard goal's report is Jev's, so the other backend is the LLM.
+    expect(
+      (
+        await linesOf(leftOut({ olderRuns: 1, otherBackend: 2, sweepRuns: 4, cancelledRuns: 3 }))
+      )[0],
+    ).toBe("Left out: 1 older run, 2 runs on the llm backend, 4 sweep runs, 3 stopped runs.");
+    // A stopped run is no result on either backend, so it is counted on its own.
+    expect((await linesOf(leftOut({ cancelledRuns: 1 })))[0]).toBe("Left out: 1 stopped run.");
+    // At 0, or absent on a report stored before #6, which reads as none: with nothing else left
+    // out, there is no line, and the closures come first.
+    const stored = leftOut({});
+    expect(stored.leftOut).not.toHaveProperty("cancelledRuns");
+    for (const report of [leftOut({ cancelledRuns: 0 }), stored]) {
+      expect((await linesOf(report))[0], `${report.leftOut.cancelledRuns}`).toBe(
+        "Closed with no evidence step:",
+      );
+    }
   });
 
   test("with nothing left out and no closure, the time alone", async () => {

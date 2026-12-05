@@ -13,8 +13,9 @@
  * draws: the pips, the place among the runs that got through, the clock, the steps line and the
  * outcome. Each is pure, and formats only what it is given. A race reopened once it has finished
  * is drawn from its runs' stored records instead (`storedLane`), since io streams only the runs its
- * process holds, and each run its stop dropped before it started, which io never stores, from the
- * race's stop record (`STOPPED_LANE`).
+ * process holds. A run its stop ended under way is stored, and drawn from its record too. Each run
+ * its stop dropped before it started, which io never stores, is drawn from the race's stop record
+ * (`STOPPED_LANE`).
  */
 import type {
   Action,
@@ -155,8 +156,10 @@ export function streamLost(view: RunView, stream: StreamStatus | undefined): boo
 /**
  * Whether io has stored the run `events` are of, so its run detail opens: its terminal event came,
  * and it had sent `runStarted`. io stores a run before it publishes the terminal event, and stores
- * none that never started (`closeOut` in `packages/io/src/runner.ts`). A store that failed there
- * is logged, and run detail then says no such run is stored. Pure.
+ * none that never started (`closeOut` in `packages/io/src/runner.ts`). So a run a stop ended under
+ * way (#6) is stored, with the steps it took, and one a stop dropped before it started, whose
+ * stream is one `runFinished`, is not. A store that failed there is logged, and run detail then
+ * says no such run is stored. Pure.
  */
 export function runStored(events: readonly RunEvent[]): boolean {
   return (
@@ -197,8 +200,10 @@ function runFollowedOut(snapshot: RaceSnapshot, id: RunId): boolean {
 /**
  * Whether the arena has nothing more to follow: every run has ended, or its stream broke for good
  * (`failed`) before its end (`runFollowedOut`). A stop (#6) ends each run still waiting for a slot
- * at once, its stream one `runFinished` `cancelled`, and leaves the runs under way to run on to
- * their ends, so until those end a new race would queue its runs behind them.
+ * at once, its stream one `runFinished` `cancelled`, and each run under way after its current
+ * step, its stream's `runFinished` `cancelled` coming then, unless that step ended the run first.
+ * So a stopped race is over once those steps end, and until then a new race would queue its runs
+ * behind them.
  */
 export function raceOver(runs: readonly StartedRun[], snapshot: RaceSnapshot): boolean {
   return runs.every((run) => runFollowedOut(snapshot, run.id));
@@ -220,9 +225,9 @@ export function stillWaiting(waiting: readonly RunId[], snapshot: RaceSnapshot):
  * The runs of `runs` under way, as far as `snapshot` tells: neither still waiting for a slot
  * (`stillWaiting` over io's `waiting`), nor followed to their end (`runFollowedOut`), so neither
  * ended nor lost, as their lanes draw them. It reads the events and the streams as they stand, and
- * folds no view. These are the runs a stop leaves to run on to their ends (#6). A run io did not
- * list as waiting counts as under way until its stream brings its end: one that ended before the
- * screen asked, too, until its stream replays that end. Pure.
+ * folds no view. These are the runs a stop would end after their current step (#6), each keeping
+ * the steps it took. A run io did not list as waiting counts as under way until its stream brings
+ * its end: one that ended before the screen asked, too, until its stream replays that end. Pure.
  */
 export function underWay(
   runs: readonly StartedRun[],
@@ -457,7 +462,8 @@ function landed(step: RunStep): step is RunStep & { performedAction: Action } {
  * lane drew them, the limit that ended a budget run out included. The clock is the record's
  * `simulatedMs`, the sum of its steps' as the live lane summed them, and none on a run recorded
  * before s2-09; its `durationMs` is the wall clock, which no lane shows. The record keeps no error
- * text and no end time, so an Error lane has no detail line and `ended` no `at`. Pure.
+ * text and no end time, so an Error lane has no detail line and `ended` no `at`. A run a stop ended
+ * under way (#6) reads Stopped, with the steps it took, its last one landed or wasted. Pure.
  */
 export function storedLane(run: RunResult): LaneFold {
   const steps = run.steps.toSorted((a, b) => a.stepIndex - b.stepIndex);
@@ -488,10 +494,11 @@ export function storedLane(run: RunResult): LaneFold {
 
 /**
  * The lane of a finished race's run that io kept no record of: the run never started, which io
- * stores none of (`closeOut` in `packages/io/src/runner.ts`), or io stopped while it was under
- * way, or could not store it. Nothing is known of it but its persona and seed, so it is drawn as a
- * lost stream, and its note names what may have happened. A run the race's stop record names is
- * drawn as `STOPPED_LANE` instead: the record says why it has none.
+ * stores none of (`closeOut` in `packages/io/src/runner.ts`), or io's process stopped while it was
+ * under way, or could not store it. Nothing is known of it but its persona and seed, so it is drawn
+ * as a lost stream, and its note names what may have happened. A stop of the race (#6) leaves no
+ * run here: a run it ended under way is stored, and drawn by `storedLane`, and a run the race's
+ * stop record names is drawn as `STOPPED_LANE`, the record saying why it has none.
  */
 export const UNSTORED_LANE: LaneFold = {
   view: runView([]),
@@ -506,8 +513,10 @@ export const UNSTORED_LANE: LaneFold = {
  * The lane of a run the race's stop record names (`Race.cancelled.dequeued`, #6): a stop dropped it
  * from io's queue before it started, so io holds no record of it and never will. It is drawn as its
  * live lane was at its end, from its stream's one `runFinished` `cancelled`: Stopped, with no step,
- * neither lost nor linked to a run detail, its avatar idle as it waited. `ended` has no `at`, as on
- * a stored run's lane: the record keeps no time per run.
+ * neither lost nor linked to a run detail, its state idle, which the race draws as no state, the
+ * avatar dimmed, as for any stopped run. `ended` has no `at`, as on a stored run's lane: the record
+ * keeps no time per run. A run the stop ended under way is not named there: it keeps its own
+ * record, `cancelled` with the steps it took, which `storedLane` draws.
  */
 export const STOPPED_LANE: LaneFold = {
   view: { ...runView([]), ended: { outcome: "cancelled" } },
