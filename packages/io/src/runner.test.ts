@@ -1,10 +1,10 @@
 /**
  * The runner on the fake run (`docs/specs/2026-10-02-s4-03-runs-api.md`, "runner.ts"): seed-major
  * starts, each set's step cap from its task's ground truth (issue #196), five slots with one FIFO
- * across `start` calls, the drop of runs still waiting for one (#6,
- * `docs/specs/2026-11-08-6-stop-race.md`), live events, and the close-out that stores each run as
- * the fold of what it published before its stream sees the end, and ends the stream when the save
- * fails.
+ * across `start` calls, the drop of runs still waiting for one and the stop of runs that hold one
+ * (#6, `docs/specs/2026-11-08-6-stop-race.md`, `docs/specs/2026-12-05-6-stop-running-runs.md`),
+ * live events, and the close-out that stores each run as the fold of what it published before its
+ * stream sees the end, and ends the stream when the save fails.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -468,8 +468,8 @@ test("cancel drops waiting runs: they never start, and each stream ends with run
   const followed = Promise.all(behind.map((id) => drain(runner.live(id))));
 
   const before = Date.now();
-  // Asked in reverse, answered in queue order.
-  expect(runner.cancel([...behind].reverse())).toStrictEqual(behind);
+  // Asked in reverse, answered in queue order. No run under way was named, so none is stopped.
+  expect(runner.cancel([...behind].reverse())).toStrictEqual({ dequeued: behind, stopped: [] });
   const after = Date.now();
   // Ended at drop time, not when a slot would have come.
   for (const id of behind) expect(runner.live(id)?.ended).toBe(true);
@@ -538,7 +538,7 @@ test("a dropped run frees no slot: the next waiting run starts when a running on
   await vi.waitFor(() => expect(called()).toStrictEqual(holders));
 
   // The head of the line goes.
-  expect(runner.cancel([dropped])).toStrictEqual([dropped]);
+  expect(runner.cancel([dropped])).toStrictEqual({ dequeued: [dropped], stopped: [] });
   // A run started after the drop queues behind the one still waiting: the drop opened no slot.
   const [late] = runner.start(task, [vera], [4]);
   if (late === undefined) throw new Error("start queued no run");
@@ -559,7 +559,7 @@ test("a dropped run frees no slot: the next waiting run starts when a running on
   expect(most).toBe(MAX_CONCURRENT_RUNS);
 });
 
-test("cancel drops only waiting runs: a run holding a slot, started or not, an ended run and an unknown id are left alone and not returned", async () => {
+test("cancel drops the waiting runs and stops the runs holding a slot, started or not: an ended run and an unknown id are in neither list", async () => {
   const { hold, open } = gates();
   // Seed 1 runs straight through; every other run holds until the test opens its gate.
   const run = fakeRun((options) => (options.seed === 1 ? {} : { gate: hold(options.runId) }));
@@ -576,12 +576,19 @@ test("cancel drops only waiting runs: a run holding a slot, started or not, an e
   const slotted = later.slice(0, 3);
   const waiting = later[3] as string;
   // Asked at once, before any of their jobs has gone on: the three hold slots but have not been
-  // called, so their streams are as empty as the waiting run's, and they stay all the same.
+  // called, so their streams are as empty as the waiting run's. They are stopped, not dropped.
   for (const id of [...slotted, waiting]) expect(runner.live(id)?.events).toStrictEqual([]);
   const asked = [ended.id, ...started, ...slotted, waiting, "run_unknown"];
-  expect(runner.cancel(asked)).toStrictEqual([waiting]);
+  // The stopped runs in the order asked, the dropped one in queue order.
+  expect(runner.cancel(asked)).toStrictEqual({
+    dequeued: [waiting],
+    stopped: [...started, ...slotted],
+  });
+  // Asked again, every run is told already, ended, dropped or unknown: nothing is left to stop.
+  expect(runner.cancel(asked)).toStrictEqual({ dequeued: [], stopped: [] });
 
   expect(runner.live(ended.id)?.events).toStrictEqual(endedEvents);
+  // Told to stop, not ended: a run holding a slot ends at the top of its next step.
   started.forEach((id, i) => {
     expect(runner.live(id)?.ended).toBe(false);
     expect(runner.live(id)?.events).toStrictEqual(startedEvents[i]);
@@ -597,9 +604,107 @@ test("cancel drops only waiting runs: a run holding a slot, started or not, an e
   }
   for (const id of [...started, ...slotted]) {
     await drain(runner.live(id));
-    expect(await loadRun(store.db, id)).toMatchObject({ id, outcome: "success" });
+    expect(await loadRun(store.db, id)).toMatchObject({ id, outcome: "cancelled" });
   }
+  // The slotted runs were called all the same, on a signal already aborted; the dropped one never.
   expect(called()).toStrictEqual([ended.id, ...started, ...slotted]);
+  for (const call of run.calls) expect(call.signal?.aborted).toBe(call.runId !== ended.id);
+});
+
+test("cancel aborts the signal of a run under way, which ends cancelled and is stored", async () => {
+  const { lines, logger } = capture();
+  const { promise, open } = gate();
+  const run = fakeRun(() => ({ step: true, gate: promise }));
+  const runner = runnerOn(run, { logger });
+  const { id, live } = startOne(runner, vera, 1);
+  // Under way: its step is published, and it holds at its gate.
+  await vi.waitFor(() => expect(live.events).toHaveLength(4));
+  const signal = run.calls[0]?.signal;
+  expect(signal?.aborted).toBe(false);
+
+  expect(runner.cancel([id])).toStrictEqual({ dequeued: [], stopped: [id] });
+  // Told, not ended: the step under way finishes first.
+  expect(signal?.aborted).toBe(true);
+  expect(live.ended).toBe(false);
+
+  open();
+  const events = await drain(live);
+  // The step it took, then the stop, read at the top of the next one.
+  expect(events.map(({ type }) => type)).toStrictEqual([
+    "runStarted",
+    "stepObserved",
+    "actionPlanned",
+    "actionPerformed",
+    "runFinished",
+  ]);
+  expect(events.at(-1)).toMatchObject({
+    type: "runFinished",
+    runId: id,
+    stepIndex: 0,
+    outcome: "cancelled",
+    cost: FAKE_STEP_COST,
+  });
+  // Stored as any run: the fold of its stream, its step, cost and recording kept.
+  const stored = await loadRun(store.db, id);
+  expect(stored).toStrictEqual(runResultFromEvents(events));
+  expect(stored).toMatchObject({
+    id,
+    outcome: "cancelled",
+    steps: [{ stepIndex: 0, performedAction: { type: "scroll", direction: "down" } }],
+    cost: FAKE_STEP_COST,
+    videoPath: expect.stringMatching(/\.webm$/),
+    tracePath: expect.stringMatching(/\.trace\.zip$/),
+  });
+  // A stop is no fault: nothing at warn or above.
+  expect(lines).toStrictEqual([]);
+});
+
+test("cancel stops only the runs it names: a run under way it does not name runs on, its signal never aborted", async () => {
+  const { hold, open } = gates();
+  const run = fakeRun((options) => ({ step: true, gate: hold(options.runId) }));
+  const runner = runnerOn(run);
+  // A race's two runs, and a sweep's, which belongs to no race: all three under way at once.
+  const race = runner.start(task, [ada, vera], [1]).map(({ id }) => id);
+  const named = race[0] as string;
+  const unnamed = race[1] as string;
+  const sweep = { sweepId: "swp_vera-contrast", axis: "contrast", value: 3 } as const;
+  const swept = runner.start(task, [vera], [2], { sweep }).map(({ id }) => id);
+  const ids = [named, unnamed, ...swept];
+  const called = () => run.calls.map(({ runId }) => runId);
+  await vi.waitFor(() => expect(called()).toStrictEqual(ids));
+  const signalOf = (id: string) => run.calls.find(({ runId }) => runId === id)?.signal;
+
+  expect(runner.cancel([named])).toStrictEqual({ dequeued: [], stopped: [named] });
+  expect(signalOf(named)?.aborted).toBe(true);
+  for (const id of [unnamed, ...swept]) expect(signalOf(id)?.aborted).toBe(false);
+
+  for (const id of ids) open(id);
+  for (const id of ids) await drain(runner.live(id));
+  const outcomes = await Promise.all(ids.map(async (id) => (await loadRun(store.db, id))?.outcome));
+  expect(outcomes).toStrictEqual(["cancelled", "success", "success"]);
+  // Nor once they had ended.
+  for (const id of [unnamed, ...swept]) expect(signalOf(id)?.aborted).toBe(false);
+});
+
+test("a run that holds a slot before it calls run is stopped, not missed", async () => {
+  const run = fakeRun();
+  const runner = runnerOn(run);
+  // A slot is open, so the run takes it as it is queued, and its job waits at `await slot`. Asked
+  // before any `await`, it holds a slot and its stop, but has read no cap and called no `run`:
+  // neither waiting nor started, it is stopped all the same.
+  const { id, live } = startOne(runner, ada, 1);
+  expect(runner.waiting(id)).toBe(false);
+  expect(run.calls).toHaveLength(0);
+  expect(runner.cancel([id])).toStrictEqual({ dequeued: [], stopped: [id] });
+
+  const events = await drain(live);
+  // Called once its job resumes, on a signal already aborted, so it ends at the top of its first
+  // step, having taken none.
+  expect(run.calls.map(({ runId }) => runId)).toStrictEqual([id]);
+  expect(run.calls[0]?.signal?.aborted).toBe(true);
+  expect(events.map(({ type }) => type)).toStrictEqual(["runStarted", "runFinished"]);
+  expect(events.at(-1)).toMatchObject({ type: "runFinished", outcome: "cancelled" });
+  expect(await loadRun(store.db, id)).toMatchObject({ id, outcome: "cancelled", steps: [] });
 });
 
 test("waiting is true while a run is queued, and false once it has started or been dropped", async () => {

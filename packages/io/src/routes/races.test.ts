@@ -1,11 +1,12 @@
 /**
  * `GET /races` and `GET /races/:id` serve the run sets `POST /runs` started, each with the status
  * and the runs waiting for a slot this process's runner gives it (issues #194 and #6), and
- * `POST /races/:id/cancel` stops one: it drops the race's runs still waiting for a slot and records
- * them in the race (#6, `docs/specs/2026-11-08-6-stop-race.md`). How a race is stored is
- * `db/races.test.ts`'s, what `POST /runs` answers is `routes/runs.test.ts`'s, and how the runner
- * drops a run is `runner.test.ts`'s. A test reads every run it starts to its end before its store
- * is closed, since a run writes into the store's folder.
+ * `POST /races/:id/cancel` stops one: it drops the race's runs still waiting for a slot, tells its
+ * runs under way to stop, and records the stop in the race (#6,
+ * `docs/specs/2026-11-08-6-stop-race.md`, `docs/specs/2026-12-05-6-stop-running-runs.md`). How a
+ * race is stored is `db/races.test.ts`'s, what `POST /runs` answers is `routes/runs.test.ts`'s, and
+ * how the runner drops or stops a run is `runner.test.ts`'s. A test reads every run it starts to
+ * its end before its store is closed, since a run writes into the store's folder.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Race, RaceId, type RunEvent, type StartedRun } from "@wayford/core";
@@ -321,13 +322,86 @@ describe("POST /races/:id/cancel", () => {
       expect((await getJson(app, `/runs/${id}`)).status).toBe(404);
     }
     expect(lines).toMatchObject([
-      { level: 30, msg: "race stopped", raceId: second.raceId, dequeued: 4 },
+      { level: 30, msg: "race stopped", raceId: second.raceId, stopped: 0, dequeued: 4 },
     ]);
 
     open();
     for (const id of idsOf(first.runs)) await untilEnded(app, id);
     // The slots the first race freed went to none of the dropped runs.
     expect(run.calls.map(({ runId }) => runId).sort()).toStrictEqual(idsOf(first.runs).sort());
+  });
+
+  test("a stop on a race whose runs are under way answers 202 with them stopped, each ends cancelled after its current step and is stored, and the race then reads finished", async () => {
+    const { lines, logger } = logged();
+    const { promise, open } = gate();
+    // Each run takes its step, then holds at the gate, as a run in the middle of a step does.
+    const run = fakeRun(() => ({ step: true, gate: promise }));
+    const { app, db } = await appOn(run, { logger });
+    const { raceId, runs } = await startRace(app, ["prof_ada", "prof_vera", "prof_zoya"]);
+    const ids = idsOf(runs);
+    await vi.waitFor(() => expect(run.calls).toHaveLength(ids.length));
+
+    const before = Date.now();
+    expect(await stop(app, raceId)).toStrictEqual({
+      status: 202,
+      body: { stopped: 3, dequeued: 0 },
+    });
+    const after = Date.now();
+
+    // Recorded at once, though it dropped no run, while the runs finish their step: the race still
+    // runs, with nothing waiting.
+    const stopping = await getJson(app, `/races/${raceId}`);
+    expect(stopping.body).toMatchObject({
+      status: "running",
+      waiting: [],
+      cancelled: { at: expect.any(String), dequeued: [] },
+    });
+    // Stamped when the stop was confirmed.
+    const at = Date.parse(stopping.body.cancelled.at);
+    expect(at).toBeGreaterThanOrEqual(before);
+    expect(at).toBeLessThanOrEqual(after);
+    expect(lines).toMatchObject([
+      { level: 30, msg: "race stopped", raceId, stopped: 3, dequeued: 0 },
+    ]);
+
+    open();
+    for (const id of ids) {
+      // The step it took, then the stop, read at the top of the next one.
+      const events = await untilEnded(app, id);
+      expect(events.map(({ type }) => type)).toStrictEqual([
+        "runStarted",
+        "stepObserved",
+        "actionPlanned",
+        "actionPerformed",
+        "runFinished",
+      ]);
+      expect(events.at(-1)).toMatchObject({ type: "runFinished", outcome: "cancelled" });
+      // Stored as any run, with the step it took and its recording.
+      const stored = await getJson(app, `/runs/${id}`);
+      expect(stored.status).toBe(200);
+      expect(stored.body).toMatchObject({
+        id,
+        outcome: "cancelled",
+        steps: [{ stepIndex: 0, performedAction: { type: "scroll", direction: "down" } }],
+        videoPath: expect.any(String),
+        tracePath: expect.any(String),
+      });
+    }
+    // Finished once every run has ended, its record as the stop wrote it.
+    const cancelled = { at: stopping.body.cancelled.at, dequeued: [] };
+    expect(await getJson(app, `/races/${raceId}`)).toStrictEqual({
+      status: 200,
+      body: {
+        id: raceId,
+        task,
+        startedAt: expect.any(String),
+        runs,
+        cancelled,
+        status: "finished",
+        waiting: [],
+      },
+    });
+    expect((await loadRace(db, raceId))?.cancelled).toStrictEqual(cancelled);
   });
 
   test("a second stop drops nothing and keeps the first record", async () => {
@@ -341,14 +415,16 @@ describe("POST /races/:id/cancel", () => {
     const second = await startRace(app, ["prof_zoya", "prof_ada", "prof_kai"], [2]);
     const [underWay, ...queued] = idsOf(second.runs);
 
+    // Zoya's run is told to stop, and the two behind it are dropped.
     expect(await stop(app, second.raceId)).toStrictEqual({
       status: 202,
-      body: { stopped: 0, dequeued: 2 },
+      body: { stopped: 1, dequeued: 2 },
     });
     const record = await loadRace(db, second.raceId);
     expect(record?.cancelled).toStrictEqual({ at: expect.any(String), dequeued: queued });
 
-    // Zoya's run is still under way: the race runs on with nothing waiting, and a stop drops nothing.
+    // Zoya's run still holds at its gate: the race runs on with nothing waiting, and a stop finds
+    // nothing left to stop.
     expect((await getJson(app, `/races/${second.raceId}`)).body).toMatchObject({
       status: "running",
       waiting: [],
@@ -367,12 +443,56 @@ describe("POST /races/:id/cancel", () => {
       body: { stopped: 0, dequeued: 0 },
     });
     expect(await loadRace(db, second.raceId)).toStrictEqual(record);
-    // Zoya's run finished as any run does, and is stored; the dropped runs never are.
-    expect((await getJson(app, `/runs/${underWay}`)).status).toBe(200);
+    // Zoya's run ended cancelled at the top of its next step, and is stored; the dropped runs never
+    // are. The first race was never named, so its runs ran to their end.
+    expect((await getJson(app, `/runs/${underWay}`)).body).toMatchObject({ outcome: "cancelled" });
     for (const id of queued) expect((await getJson(app, `/runs/${id}`)).status).toBe(404);
-    // Only the stop that dropped runs says so.
+    for (const id of idsOf(first.runs)) {
+      expect((await getJson(app, `/runs/${id}`)).body).toMatchObject({ outcome: "success" });
+    }
+    // Only the stop that stopped runs says so.
     expect(lines).toMatchObject([
-      { level: 30, msg: "race stopped", raceId: second.raceId, dequeued: 2 },
+      { level: 30, msg: "race stopped", raceId: second.raceId, stopped: 1, dequeued: 2 },
+    ]);
+  });
+
+  test("a second stop while the stopped runs finish answers 202 with zero counts and writes nothing", async () => {
+    const { lines, logger } = logged();
+    const { promise, open } = gate();
+    const run = fakeRun(() => ({ step: true, gate: promise }));
+    const { app, db } = await appOn(run, { logger });
+    const { raceId, runs } = await startRace(app, ["prof_ada", "prof_vera"]);
+    await vi.waitFor(() => expect(run.calls).toHaveLength(runs.length));
+
+    expect(await stop(app, raceId)).toStrictEqual({
+      status: 202,
+      body: { stopped: 2, dequeued: 0 },
+    });
+    const record = await loadRace(db, raceId);
+    expect(record?.cancelled).toStrictEqual({ at: expect.any(String), dequeued: [] });
+
+    // Both runs still hold at their gates, so the race runs on, and a second stop finds each told
+    // already. Apart in time, so a second write would stamp another time.
+    expect((await getJson(app, `/races/${raceId}`)).body).toMatchObject({
+      status: "running",
+      waiting: [],
+    });
+    await sleep(5);
+    expect(await stop(app, raceId)).toStrictEqual({
+      status: 202,
+      body: { stopped: 0, dequeued: 0 },
+    });
+    expect(await loadRace(db, raceId)).toStrictEqual(record);
+
+    open();
+    for (const { id } of runs) {
+      await untilEnded(app, id);
+      expect((await getJson(app, `/runs/${id}`)).body).toMatchObject({ outcome: "cancelled" });
+    }
+    expect(await loadRace(db, raceId)).toStrictEqual(record);
+    // Only the first stop says so.
+    expect(lines).toMatchObject([
+      { level: 30, msg: "race stopped", raceId, stopped: 2, dequeued: 0 },
     ]);
   });
 
@@ -457,46 +577,81 @@ describe("POST /races/:id/cancel", () => {
     for (const id of queued) expect((await getJson(app, `/runs/${id}`)).status).toBe(200);
   });
 
-  test("a record that fails to write answers 500 saying the runs were stopped", async () => {
-    const { lines, logger } = logged();
-    const { promise, open } = gate();
-    const run = fakeRun(() => ({ gate: promise }));
-    const { app, db } = await appOn(run, { logger });
-    // Five runs hold every slot until the gate opens, so both runs of the second race wait.
-    const first = await startRace(app, FIVE);
-    const second = await startRace(app, ["prof_ada", "prof_vera"], [2]);
-    const queued = idsOf(second.runs);
-    // The race is stored. From here on the store refuses to change any race, as a full disk would,
-    // and still stores runs.
-    db.$client.exec(
-      "CREATE TRIGGER races_frozen BEFORE UPDATE ON races " +
-        "BEGIN SELECT RAISE(ABORT, 'races are frozen in this test'); END",
-    );
+  test.each([
+    {
+      stoppedKinds: "runs under way and runs waiting",
+      // Two runs of another race hold two slots, so three of the five take the rest and two wait.
+      ahead: ["prof_ada", "prof_kai"],
+      profileIds: FIVE,
+      stopped: 3,
+      dequeued: 2,
+      error:
+        "3 runs under way and 2 waiting for a slot were stopped, but the stop could not be recorded",
+    },
+    {
+      stoppedKinds: "one run under way",
+      ahead: [],
+      profileIds: ["prof_ada"],
+      stopped: 1,
+      dequeued: 0,
+      error: "1 run under way was stopped, but the stop could not be recorded",
+    },
+    {
+      stoppedKinds: "runs waiting",
+      // Five runs of another race hold every slot, so both runs wait.
+      ahead: FIVE,
+      profileIds: ["prof_ada", "prof_vera"],
+      stopped: 0,
+      dequeued: 2,
+      error: "2 runs waiting for a slot were stopped, but the stop could not be recorded",
+    },
+  ])(
+    "a record that fails to write answers 500 naming what was stopped: $stoppedKinds",
+    async ({ ahead, profileIds, stopped, dequeued, error }) => {
+      const { lines, logger } = logged();
+      const { promise, open } = gate();
+      const run = fakeRun(() => ({ step: true, gate: promise }));
+      const { app, db } = await appOn(run, { logger });
+      // The runs of `ahead` hold their slots until the gate opens.
+      const first = ahead.length === 0 ? [] : idsOf((await startRace(app, ahead)).runs);
+      const second = await startRace(app, profileIds, [2]);
+      // Seed-major, so the race's first runs took the slots left and the rest wait.
+      const underWay = idsOf(second.runs).slice(0, stopped);
+      const queued = idsOf(second.runs).slice(stopped);
+      expect(queued).toHaveLength(dequeued);
+      // The race is stored. From here on the store refuses to change any race, as a full disk
+      // would, and still stores runs.
+      db.$client.exec(
+        "CREATE TRIGGER races_frozen BEFORE UPDATE ON races " +
+          "BEGIN SELECT RAISE(ABORT, 'races are frozen in this test'); END",
+      );
 
-    expect(await stop(app, second.raceId)).toStrictEqual({
-      status: 500,
-      body: { error: "2 runs waiting for a slot were stopped, but the stop could not be recorded" },
-    });
-    // The runs were dropped all the same: each stream ended cancelled, so the race has finished,
-    // and it holds no stop.
-    for (const id of queued) expect(await untilEnded(app, id)).toStrictEqual([droppedEnd(id)]);
-    expect((await getJson(app, `/races/${second.raceId}`)).body).toMatchObject({
-      status: "finished",
-      waiting: [],
-    });
-    expect((await loadRace(db, second.raceId))?.cancelled).toBeUndefined();
-    // Logged at error with its cause, and never as a race stopped.
-    expect(lines).toMatchObject([
-      {
-        level: 50,
-        msg: "the stop dropped runs but could not be recorded",
-        raceId: second.raceId,
-        dequeued: 2,
-        err: { message: expect.stringContaining("races are frozen in this test") },
-      },
-    ]);
-
-    open();
-    for (const id of idsOf(first.runs)) await untilEnded(app, id);
-  });
+      expect(await stop(app, second.raceId)).toStrictEqual({ status: 500, body: { error } });
+      // The runs were stopped all the same: each dropped run's stream ended cancelled at once, and
+      // each run under way ends cancelled after its step and is stored. The race holds no stop.
+      for (const id of queued) expect(await untilEnded(app, id)).toStrictEqual([droppedEnd(id)]);
+      open();
+      for (const id of underWay) {
+        expect((await untilEnded(app, id)).at(-1)).toMatchObject({ outcome: "cancelled" });
+        expect((await getJson(app, `/runs/${id}`)).body).toMatchObject({ outcome: "cancelled" });
+      }
+      expect((await getJson(app, `/races/${second.raceId}`)).body).toMatchObject({
+        status: "finished",
+        waiting: [],
+      });
+      expect((await loadRace(db, second.raceId))?.cancelled).toBeUndefined();
+      for (const id of first) await untilEnded(app, id);
+      // Logged at error with both counts and its cause, and never as a race stopped.
+      expect(lines).toMatchObject([
+        {
+          level: 50,
+          msg: "the runs were stopped, but the stop could not be recorded",
+          raceId: second.raceId,
+          stopped,
+          dequeued,
+          err: { message: expect.stringContaining("races are frozen in this test") },
+        },
+      ]);
+    },
+  );
 });
