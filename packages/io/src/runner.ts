@@ -14,13 +14,9 @@
  * `GET /runs`, unless the save failed, which is logged.
  *
  * A stop (`cancel`, #6, `docs/specs/2026-11-08-6-stop-race.md` and
- * `docs/specs/2026-12-05-6-stop-running-runs.md`) ends a run one of two ways. A run still waiting
- * for a slot is dropped: it never starts, its stream ends at once with one `runFinished`
- * `cancelled`, and nothing is stored, so it is never in `GET /runs`. A run that holds a slot is
- * told to stop through the signal `run` is handed: it ends at the top of its next step, `cancelled`
- * unless that step ended it first, and is stored as any run, with the steps it took. Its signal is
- * made as the run is queued, so a run handed a slot whose job has not yet called `run` is stopped
- * too: `run` then starts on a signal already aborted, and ends before its first step.
+ * `docs/specs/2026-12-05-6-stop-running-runs.md`) drops each run still waiting for a slot, which
+ * never starts and is never stored, so it is never in `GET /runs`. Each run that holds a slot it
+ * tells to stop through the signal `run` is handed, and that run is stored as any run.
  *
  * Every run of a set runs on one step cap, read from its task's ground truth when the set starts
  * (core's `stepCapOf`, issue #196), and every set of a sweep on the cap its first set read. The
@@ -221,8 +217,7 @@ export function createRunner(options: RunnerOptions): Runner {
   /**
    * One run, from its slot to its stored record and the end of its stream. Never rejects: what
    * cannot go anywhere else goes to the log. A run dropped while it waits returns as soon as its
-   * slot is refused: `cancel` has ended its stream. `signal` is the run's stop, handed to `run`,
-   * which ends the run at the top of its next step once `cancel` aborts it.
+   * slot is refused: `cancel` has ended its stream.
    */
   async function job(
     runId: RunId,
@@ -263,9 +258,6 @@ export function createRunner(options: RunnerOptions): Runner {
       } catch (error) {
         settled = { ok: false, error };
       }
-      // Out of `cancel`'s reach as the run leaves its slot, before close-out, whether `run` settled
-      // or the cap read rejected and `run` was never called: a run that has ended is never counted
-      // as stopped.
       stops.delete(runId);
       slots.free();
       await closeOut({ db, log, runId, live, held, settled });
@@ -309,9 +301,6 @@ export function createRunner(options: RunnerOptions): Runner {
           const id = newId("run");
           const live = liveRun();
           lives.set(id, live);
-          // Made with the run's place in the queue, not when it takes its slot: a run whose job has
-          // been handed a slot but has not yet resumed is neither waiting nor under way, and a stop
-          // in that moment would miss it.
           const stop = new AbortController();
           stops.set(id, stop);
           // The slot is asked for now, in call order, so the queue is FIFO across `start` calls.
@@ -329,7 +318,6 @@ export function createRunner(options: RunnerOptions): Runner {
       // One moment for the whole drop: a timestamp, never a decision.
       const timestamp = new Date().toISOString();
       for (const runId of dequeued) {
-        // Dropped, so not stopped as well: its job returns without calling `run`.
         stops.delete(runId);
         // Ended here, so the run reads as ended once `cancel` returns, and not through `closeOut`,
         // which would log an error and end it `runFailed`: a stop is no fault. `ownFailure`'s
@@ -346,9 +334,6 @@ export function createRunner(options: RunnerOptions): Runner {
           }),
         );
       }
-      // Every other run named that still holds its stop: under way, or handed a slot before its
-      // job calls `run`. Its job stores it once `run` ends it. A run already told has an aborted
-      // stop, and one that has ended, is closing out or was never started here holds none.
       const stopped: RunId[] = [];
       for (const runId of ids) {
         const stop = stops.get(runId);

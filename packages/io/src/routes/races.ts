@@ -76,23 +76,6 @@ type RacesRouteOptions = { db: Db; runner: Runner; logger: Logger };
 type Stop = ReturnType<Runner["cancel"]>;
 
 /**
- * What a stop stopped, as a sentence's subject and verb: "3 runs under way and 2 waiting for a slot
- * were stopped", or one kind alone, "1 run under way was stopped". Only for a stop that stopped or
- * dropped a run.
- */
-function whatStopped({ stopped, dequeued }: Stop): string {
-  const underWay = `${plural(stopped.length, "run")} under way`;
-  if (stopped.length > 0 && dequeued.length > 0) {
-    return `${underWay} and ${dequeued.length} waiting for a slot were stopped`;
-  }
-  const [runs, count] =
-    stopped.length > 0
-      ? [underWay, stopped.length]
-      : [`${plural(dequeued.length, "run")} waiting for a slot`, dequeued.length];
-  return `${runs} ${count === 1 ? "was" : "were"} stopped`;
-}
-
-/**
  * Writes into `race` the stop that stopped or dropped its runs, with the runs it dropped, and logs
  * it. A failed write is logged, then thrown as a 500 that says the runs were stopped all the same,
  * since by then they were: no failure ends in a log line alone (`docs/CONVENTIONS.md`, "Errors").
@@ -115,7 +98,8 @@ async function recordStop(
       "the runs were stopped, but the stop could not be recorded",
     );
     throw new HTTPException(500, {
-      message: `${whatStopped(stop)}, but the stop could not be recorded`,
+      // Both counts, though either may be 0.
+      message: `${plural(stopped.length, "run")} under way and ${dequeued.length} waiting for a slot were stopped, but the stop could not be recorded`,
       cause: error,
     });
   }
@@ -150,11 +134,9 @@ export function racesRoute({ db, runner, logger }: RacesRouteOptions) {
           return c.json({ stopped: 0, dequeued: 0 }, 200);
         }
         // Nothing is awaited between the status read and the stop, so no run of the race can take
-        // a slot in between: each run reported dropped never starts, and each reported stopped
-        // ends at the top of its next step, unless its current step ends it first.
+        // a slot in between: each run reported dropped never starts.
         const stop = runner.cancel(race.runs.map((run) => run.id));
         const { stopped, dequeued } = stop;
-        // Only the first stop finds runs to stop, so only it writes: no run joins the race later.
         if (stopped.length > 0 || dequeued.length > 0) await recordStop({ db, logger }, race, stop);
         return c.json({ stopped: stopped.length, dequeued: dequeued.length }, 202);
       },

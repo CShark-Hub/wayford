@@ -266,21 +266,4 @@ describe("Report", () => {
       "a closure names a persona the report does not hold",
     ]);
   });
-
-  test("leftOut.cancelledRuns is optional: a report stored before #6 parses, and so does one that counts stopped runs", () => {
-    // The full fixture left one stopped run out, and counts it.
-    const counted = copy(HARD);
-    expect(counted.leftOut.cancelledRuns).toBe(1);
-    expect(issues(Report, counted)).toEqual([]);
-    // A report stored before #6 has no count, and its readers take that as none.
-    const { cancelledRuns: _count, ...stored } = counted.leftOut;
-    expect(issues(Report, { ...counted, leftOut: stored })).toEqual([]);
-    // One written since #6 always counts them, 0 included, and a count is never below 0.
-    const counting = (cancelledRuns: number) => ({
-      ...counted,
-      leftOut: { ...stored, cancelledRuns },
-    });
-    expect(issues(Report, counting(0))).toEqual([]);
-    expect(issues(Report, counting(-1))).not.toEqual([]);
-  });
 });

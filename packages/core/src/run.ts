@@ -624,13 +624,7 @@ export const RunResult = z
     const last = run.steps.length - 1;
     run.steps.forEach((step, i) => {
       if ("wasted" in step) {
-        // A stop (#6) lands between steps, as the cap does, so it may follow a wasted step as a
-        // crash or a limit may. Only success and gave_up must end on an action that landed.
-        const mayEndWasted =
-          run.outcome === "error" ||
-          run.outcome === "budget_exceeded" ||
-          run.outcome === "cancelled";
-        if (i === last && !mayEndWasted) {
+        if (i === last && (run.outcome === "success" || run.outcome === "gave_up")) {
           ctx.addIssue({
             code: "custom",
             path: ["steps", i],

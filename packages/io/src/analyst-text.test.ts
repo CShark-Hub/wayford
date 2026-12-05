@@ -241,22 +241,10 @@ describe("what was left out", () => {
     expect(reportText(hard)).toContain(
       "Left out: 2 older runs of a persona and seed already read, 3 runs on llm, 0 sweep runs, 1 stopped run.",
     );
+    // No run stopped, so no word of stopped runs: the easy report has no count, which reads as 0.
     expect(reportText(easy)).toContain(
       "Left out: 0 older runs of a persona and seed already read, 0 runs on llm, 0 sweep runs.",
     );
-  });
-
-  test("the left-out line names stopped runs when there are any", () => {
-    const line = (leftOut: Report["leftOut"]) =>
-      blocksOf(reportText({ ...hard, leftOut })).find((block) => block.startsWith("Left out:"));
-    const { cancelledRuns: _, ...before } = hard.leftOut;
-    const counts =
-      "Left out: 2 older runs of a persona and seed already read, 3 runs on llm, 0 sweep runs";
-    expect(line({ ...before, cancelledRuns: 1 })).toBe(`${counts}, 1 stopped run.`);
-    expect(line({ ...before, cancelledRuns: 3 })).toBe(`${counts}, 3 stopped runs.`);
-    // None stopped, and a report stored before #6 with no count, which reads as none.
-    expect(line({ ...before, cancelledRuns: 0 })).toBe(`${counts}.`);
-    expect(line(before)).toBe(`${counts}.`);
   });
 
   test("both unevidenced closures, with persona, route, element, page, rules and seeds", () => {

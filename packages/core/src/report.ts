@@ -216,10 +216,9 @@ export const Report = z
          *  stopped wherever it ran. */
         otherBackend: Count,
         sweepRuns: Count,
-        /** The stopped runs (#6) the report left out, on either backend. A report written since
-         *  #6 always carries the count, 0 included; one stored before it has no count, which
-         *  reads as none. */
-        cancelledRuns: Count.optional(),
+        /** The stopped runs (#6) the report left out, on either backend. A report stored before
+         *  #6 has no count, which parses as 0. */
+        cancelledRuns: Count.default(0),
       })
       .strict(),
     unevidencedClosures: z.array(UnevidencedClosure),

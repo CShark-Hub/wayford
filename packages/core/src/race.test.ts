@@ -33,17 +33,17 @@ test("a stop record is accepted, and a race without one still parses", () => {
   const ids = raceFixture.runs.map(({ id }) => id);
   // A stop drops the tail of the queue, which can end mid-seed.
   const lastTwo = { at: "2026-09-22T10:00:20.000Z", dequeued: ids.slice(-2) };
-  for (const right of [unstopped, raceFixture, { ...raceFixture, cancelled: lastTwo }]) {
+  // A stop that found every run under way drops none, and is recorded all the same (#6).
+  const none = { ...lastTwo, dequeued: [] };
+  for (const right of [
+    unstopped,
+    raceFixture,
+    { ...raceFixture, cancelled: lastTwo },
+    { ...raceFixture, cancelled: none },
+  ]) {
     const label = "cancelled" in right ? JSON.stringify(right.cancelled) : "no stop";
     expect(Race.safeParse(right).success, label).toBe(true);
   }
-});
-
-test("a stop that dropped no run records an empty dequeued", () => {
-  // A stop on a race whose runs are all under way, the common case on the Race screen, drops none
-  // (#6). It is recorded all the same, so a race opened again says it was stopped.
-  const cancelled = { at: "2026-09-22T10:00:20.000Z", dequeued: [] };
-  expect(Race.parse({ ...raceFixture, cancelled }).cancelled).toStrictEqual(cancelled);
 });
 
 test("a stop naming a run outside the race or a run twice, with an extra key, or at no datetime is refused", () => {

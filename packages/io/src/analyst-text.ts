@@ -209,11 +209,11 @@ function basisOf(finding: Finding): string {
 }
 
 /**
- * The runs the report left out, by reason. Stopped runs (#6) are named only when there are any: a
- * stop is rare, and a report stored before #6 has no count, which reads as none.
+ * The runs the report left out, by reason. Stopped runs (#6) are named only when there are any,
+ * since a stop is rare.
  */
 function leftOut(report: Report): string {
-  const { olderRuns, otherBackend, sweepRuns, cancelledRuns = 0 } = report.leftOut;
+  const { olderRuns, otherBackend, sweepRuns, cancelledRuns } = report.leftOut;
   const counts = [
     `Left out: ${plural(olderRuns, "older run")} of a persona and seed already read`,
     `${plural(otherBackend, "run")} on ${otherBackends(report.backend)}`,

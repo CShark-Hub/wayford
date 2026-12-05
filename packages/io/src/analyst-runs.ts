@@ -88,8 +88,7 @@ export function defaultBackend(runs: readonly RunResult[], jevModel: string): Re
  * older run of a persona and seed already chosen. A stopped run is no result on either backend, so
  * it counts as stopped wherever it ran, and `otherBackend` counts only results the other backend
  * could read. Checked before the older runs, it never takes its persona and seed's place either:
- * the latest run of that pair that is a result is read in its stead. `leftOut` always carries
- * `cancelledRuns`, 0 included.
+ * the latest run of that pair that is a result is read in its stead.
  *
  * `chosen` is in the order met; `byPersona` gives the order the report lists them in.
  */
@@ -97,7 +96,7 @@ export function selectRuns(
   runs: readonly RunResult[],
   backend: ReportBackend,
   jevModel: string,
-): { chosen: RunResult[]; leftOut: Report["leftOut"] & { cancelledRuns: number } } {
+): { chosen: RunResult[]; leftOut: Report["leftOut"] } {
   const leftOut = { olderRuns: 0, otherBackend: 0, sweepRuns: 0, cancelledRuns: 0 };
   const seen = new Set<string>();
   const chosen: RunResult[] = [];

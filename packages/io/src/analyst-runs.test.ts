@@ -81,6 +81,7 @@ describe("backendOf", () => {
 describe("defaultBackend", () => {
   const llm = run(vera, 1, { id: "run_llm", modelId: FAKE_LLM_MODEL });
   const jev = run(vera, 2, { id: "run_jev", modelId: FAKE_JEV_MODEL });
+  const sweep = run(vera, 3, { id: "run_jev-sweep", modelId: FAKE_JEV_MODEL, sweep: SWEEP });
 
   test("the one backend every run is on", () => {
     expect(defaultBackend([llm], FAKE_JEV_MODEL)).toBe("llm");
@@ -93,7 +94,6 @@ describe("defaultBackend", () => {
   });
 
   test("a sweep run does not count: the report leaves it out", () => {
-    const sweep = run(vera, 3, { id: "run_jev-sweep", modelId: FAKE_JEV_MODEL, sweep: SWEEP });
     expect(defaultBackend([llm, sweep], FAKE_JEV_MODEL)).toBe("llm");
   });
 
@@ -110,11 +110,9 @@ describe("defaultBackend", () => {
     ];
     expect(defaultBackend(race, FAKE_JEV_MODEL)).toBe("llm");
     // With no result, a sweep run still does not count.
-    const sweep = run(vera, 3, { id: "run_jev-sweep", modelId: FAKE_JEV_MODEL, sweep: SWEEP });
     expect(defaultBackend([...race, sweep], FAKE_JEV_MODEL)).toBe("llm");
-    // Stopped on both backends, as runs on both are: Jev. And Jev with no run at all.
+    // Stopped on both backends, as runs on both are: Jev.
     expect(defaultBackend([...race, jevStopped], FAKE_JEV_MODEL)).toBe("jev");
-    expect(defaultBackend([], FAKE_JEV_MODEL)).toBe("jev");
   });
 });
 

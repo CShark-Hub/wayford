@@ -341,14 +341,12 @@ type RunOptions = Parameters<RunFn>[0];
 
 /**
  * What one fake run does, picked per run from its options. `{}` is a run that starts, writes a
- * video and a trace, and finishes `success` with no step. A run whose `signal` is aborted by the
- * time its gate opens finishes `cancelled` instead, whatever `end` says: the stop lands at the top
- * of the fake's next step, as in `runActor` (#6).
+ * video and a trace, and finishes `success` with no step.
  */
 export interface FakeScript {
   /**
    * Throws a `fake_crash` before `runStarted`, or in place of the terminal event, after the step
-   * and the gate, even on a stop.
+   * and the gate.
    */
   throws?: "beforeStart" | "afterStart";
   /** Awaited after `runStarted` and the step, so a test holds the run open. */
@@ -358,10 +356,7 @@ export interface FakeScript {
    * screenshot.
    */
   step?: boolean;
-  /**
-   * `runFinished` with this outcome, `success` when absent, or `runFailed` with this error: how the
-   * run ends when no stop came.
-   */
+  /** `runFinished` with this outcome, `success` when absent, or `runFailed` with this error. */
   end?: { outcome: FinishedOutcome } | { failed: string };
   /**
    * The video path the terminal event names. Absent, the fake writes `<stem>.webm` and names it; a
@@ -471,8 +466,6 @@ export function fakeRun(script: (options: RunOptions) => FakeScript = () => ({})
     }
     await plan.gate;
     if (plan.throws === "afterStart") throw crash();
-    // The stop, read where `runActor` reads it: at the top of the next step, once the one under way
-    // has ended whole. It ends the run before the end `script` asked for comes.
     const ending: FakeScript["end"] = options.signal?.aborted ? { outcome: "cancelled" } : plan.end;
 
     const videoPath = plan.videoPath === undefined ? await write(`${stem}.webm`) : plan.videoPath;

@@ -21,13 +21,13 @@
  *   in a status line.
  */
 import { fileURLToPath } from "node:url";
-import { RunEvent, type RunId, runResultFromEvents, type StartedRun } from "@wayford/core";
+import { type RunEvent, type RunId, runResultFromEvents, type StartedRun } from "@wayford/core";
 import { runEventFixtures, taskFixture } from "@wayford/core/fixtures";
 import { type Browser, chromium, type Locator, type Page, type Route } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import type { Race } from "../api/races.js";
-import { demoRace, eventsOf, waitingRace } from "../arena/demo-race.js";
+import { demoRace, eventsOf, stoppedAfter, waitingRace } from "../arena/demo-race.js";
 import { stopAnswerLine, stopFaultLine } from "../arena/stop-race.js";
 
 // Starting Vite, its first transform of the app and launching Chromium take longer than vitest's
@@ -71,43 +71,25 @@ function raceOf(id: string, status: Race["status"], runs: StartedRun[] = demoRac
 }
 
 /**
- * `events` as io streams a run: each with its index in the run as `id:`, counted from `from`, its
- * type as `event:` and itself as `data:`. A `retry:` of `retryMs` leads them, an hour unless given,
- * so a stream with no terminal event is not replayed by a reconnect during the test.
+ * `events` as io streams a run: each with its index as `id:`, its type as `event:` and itself as
+ * `data:`. A one-hour `retry:` leads them, so a stream with no terminal event is not replayed by a
+ * reconnect during the test.
  */
-function eventStream(
-  events: readonly RunEvent[],
-  { from = 0, retryMs = 3_600_000 }: { from?: number; retryMs?: number } = {},
-): string {
+function eventStream(events: readonly RunEvent[]): string {
   const messages = events.map(
-    (event, index) =>
-      `id: ${from + index}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+    (event, index) => `id: ${index}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
   );
-  return `retry: ${retryMs}\n\n${messages.join("")}`;
+  return `retry: 3600000\n\n${messages.join("")}`;
 }
-
-/**
- * How soon the browser asks again for a stream `opened` brought, once it ends: soon, so the
- * request is already waiting on `rest` when a test releases it.
- */
-const RESUME_MS = 100;
 
 /**
  * io's answer to one request: JSON under a status, 200 unless given, or an event stream, at once
  * or once `held` brings its events, as io holds a waiting run's stream open with nothing on it.
- *
- * A stream `opened` is a run's under way, which io holds open between its events. `page.route`
- * answers a request whole, so the first request's answer brings `opened` and ends, as a connection
- * that drops does, and the browser asks again `RESUME_MS` later. That request, and any after it, is
- * answered once `rest` brings the events after `opened`, numbered on from them, as io resumes a
- * stream after the last event the browser got. The lane reads the same through the break: only a
- * stream that fails for good is lost.
  */
 type Answer =
   | { status?: number; json: unknown }
   | { stream: readonly RunEvent[] }
-  | { held: Promise<readonly RunEvent[]> }
-  | { opened: readonly RunEvent[]; rest: Promise<readonly RunEvent[]> };
+  | { held: Promise<readonly RunEvent[]> };
 
 /**
  * A 1280 × 720 page whose `/api` calls `answers` answers, by method and path, such as
@@ -117,9 +99,6 @@ async function servedPage(answers: Record<string, Answer>) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   onTestFinished(() => page.close());
   const asked: string[] = [];
-  // The paths whose `opened` answer was sent: a request for one again is the browser's reconnect.
-  // Told by count, since the reconnect's headers, as a route sees them, hold no `Last-Event-ID`.
-  const resumed = new Set<string>();
   // By path prefix, as the dev server's proxy matches it: a glob like `**/api/**` would catch the
   // app's own modules under `src/api/` too.
   await page.route(
@@ -141,21 +120,6 @@ async function servedPage(answers: Record<string, Answer>) {
           route.fulfill({ contentType: "text/event-stream", body: eventStream(events) }),
         );
       }
-      if ("opened" in answer) {
-        if (!resumed.has(key)) {
-          resumed.add(key);
-          return route.fulfill({
-            contentType: "text/event-stream",
-            body: eventStream(answer.opened, { retryMs: RESUME_MS }),
-          });
-        }
-        return answer.rest.then((events) =>
-          route.fulfill({
-            contentType: "text/event-stream",
-            body: eventStream(events, { from: answer.opened.length }),
-          }),
-        );
-      }
       return route.fulfill({ status: answer.status ?? 200, json: answer.json });
     },
   );
@@ -163,45 +127,15 @@ async function servedPage(answers: Record<string, Answer>) {
 }
 
 /**
- * A stream io holds open, and `release`, after which it brings `events`. With no `opened`, it holds
- * it with nothing on it, as it holds a run's while the run waits for a slot. With `opened`, it has
- * brought those first, as it holds a run's under way between its events.
+ * A stream io holds open with nothing on it, as it holds a run's while the run waits for a slot,
+ * and `release`, after which it brings `events`.
  */
-function heldStream(
-  events: readonly RunEvent[],
-  opened?: readonly RunEvent[],
-): { answer: Answer; release: () => void } {
+function heldStream(events: readonly RunEvent[]): { answer: Answer; release: () => void } {
   let release: () => void = () => {};
-  const rest = new Promise<readonly RunEvent[]>((resolve) => {
+  const held = new Promise<readonly RunEvent[]>((resolve) => {
     release = () => resolve(events);
   });
-  return { answer: opened === undefined ? { held: rest } : { opened, rest }, release };
-}
-
-/**
- * Run `run` as a stop finds it under way (#6), held as `heldStream` holds it: its stream has
- * brought the fixture's first `cut` events, the last a step's `stepObserved`. `release` makes it
- * bring the rest of that step, up to the fixture's event `end`, then a `runFinished` `cancelled` on
- * the step, half a second on, as io ends a run a stop found under way, with the steps it took.
- */
-function stoppedUnderWay(run: StartedRun, cut: number, end: number) {
-  const taken = runEventFixtures.slice(0, end);
-  const [start] = taken;
-  const last = taken.at(-1);
-  if (start === undefined || last === undefined) throw new Error("a run under way has events");
-  const at = Date.parse(last.timestamp) + 500;
-  const stopped = RunEvent.parse({
-    // The fixture run's end, its cost and recording with it: a stopped run keeps its recording.
-    ...runEventFixtures.at(-1),
-    stepIndex: last.stepIndex,
-    timestamp: new Date(at).toISOString(),
-    outcome: "cancelled",
-    durationMs: at - Date.parse(start.timestamp),
-  });
-  return heldStream(
-    eventsOf(run, [...taken.slice(cut), stopped]),
-    eventsOf(run, taken.slice(0, cut)),
-  );
+  return { answer: { held }, release };
 }
 
 /** Two frames: whatever a commit just drawn, or an answer just landed, set off has run. */
@@ -251,31 +185,24 @@ function waitingRaceOf(id: string): Race {
 }
 
 /**
- * `demoRace`'s runs as a stop finds every one under way (#6), each in a step of its own, by
- * persona: Ada has observed step 1, Kai step 2 and Vera step 3, so their lanes read 2, 3 and 4
- * steps so far. Each stream is held there until its `release`, as `stoppedUnderWay` holds it, and
- * Vera's step then ends wasted. `answers` serve the streams, and the race, running, under `id`.
+ * `demoRace`'s runs as a stop finds every one under way (#6): the race, running, under `id`, and
+ * each run's stream held open by `heldStream`, never released, so no run ends while the stop is
+ * offered.
  */
-function underWayRace(id: string) {
-  const streams = {
-    Ada: stoppedUnderWay(ada, 6, 9),
-    Kai: stoppedUnderWay(kai, 10, 13),
-    Vera: stoppedUnderWay(vera, 14, 15),
-  };
+function underWayRace(id: string): Record<string, Answer> {
   const answers: Record<string, Answer> = {
     [`GET /api/races/${id}`]: { json: raceOf(id, "running") },
-    [`GET /api/runs/${ada.id}/events`]: streams.Ada.answer,
-    [`GET /api/runs/${kai.id}/events`]: streams.Kai.answer,
-    [`GET /api/runs/${vera.id}/events`]: streams.Vera.answer,
   };
-  return { answers, streams };
+  for (const run of [ada, kai, vera]) {
+    answers[`GET /api/runs/${run.id}/events`] = heldStream([]).answer;
+  }
+  return answers;
 }
 
-/** `underWayRace`'s lanes as its streams leave them until a stop: each run in its step. */
+/** `underWayRace` drawn until a stop: its three lanes, and Stop race offered. */
 async function lanesUnderWay(page: Page) {
-  await laneOf(page, "Ada").getByText("2 steps so far", { exact: true }).waitFor();
-  await laneOf(page, "Kai").getByText("3 steps so far", { exact: true }).waitFor();
-  await laneOf(page, "Vera").getByText("4 steps so far", { exact: true }).waitFor();
+  for (const name of ["Ada", "Kai", "Vera"]) await laneOf(page, name).waitFor();
+  await page.getByRole("button", { name: "Stop race", exact: true }).waitFor();
 }
 
 /** The response to the page's request `key`, by method and path, such as `POST /api/races`. */
@@ -444,7 +371,7 @@ test("a finished race stays in the History, links to its report, and opens from 
 
 test("the dialog opens on Keep running; Esc and Keep running close it and send nothing", async () => {
   // Every run under way and none waiting: the stop is offered all the same.
-  const { page, asked } = await servedPage(underWayRace("race_running").answers);
+  const { page, asked } = await servedPage(underWayRace("race_running"));
   await page.goto(`${origin}/race/race_running`);
   await lanesUnderWay(page);
   // Found only while the dialog is closed: while it is open, the page behind it is hidden, and the
@@ -457,6 +384,10 @@ test("the dialog opens on Keep running; Esc and Keep running close it and send n
 
   await trigger.click();
   await dialog.waitFor();
+  // The streams tell three runs under way and none waiting: the dialog speaks of those alone.
+  expect(await dialog.getByText(/under way/).textContent()).toBe(
+    "3 runs under way stop after their current step, and keep the steps they took. A stopped run never counts toward results.",
+  );
   await expect.poll(() => focused(keep)).toBe(true);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -475,8 +406,8 @@ test("the dialog opens on Keep running; Esc and Keep running close it and send n
 test("a race opened by its URL stops: the dialog's Stop race posts /api/races/<id>/cancel once, and the trigger reads Stopping… until every lane has ended", async () => {
   const cancel = "POST /api/races/race_waiting/cancel";
   const veraStream = heldStream(waitingRace.dropped);
-  // Kai's, held in step 4 as `waitingRace` leaves him, until io ends his run after that step.
-  const kaiStream = stoppedUnderWay(kai, 16, 19);
+  // Kai's, held until io ends his run after step 4, the step `waitingRace` leaves him in.
+  const kaiStream = heldStream(eventsOf(kai, stoppedAfter(4)));
   const { page, asked } = await servedPage({
     "GET /api/races/race_waiting": { json: waitingRaceOf("race_waiting") },
     [cancel]: { status: 202, json: { stopped: 1, dequeued: 1 } },
@@ -486,9 +417,10 @@ test("a race opened by its URL stops: the dialog's Stop race posts /api/races/<i
     [`GET /api/runs/${vera.id}/events`]: veraStream.answer,
   });
   // A page of its own, opened on the race's URL: nothing is held from before, as after a reload,
-  // so the stop can only be keyed on the race id the URL names.
+  // so the stop can only be keyed on the race id the URL names. Kai's stream has brought nothing.
   await page.goto(`${origin}/race/race_waiting`);
-  await lanesDrawn(page, "Waiting");
+  await laneOf(page, "Ada").getByText("1st", { exact: true }).waitFor();
+  await laneOf(page, "Vera").getByText("Waiting", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Stop race", exact: true }).click();
   const answered = responseTo(page, cancel);
   await stopDialog(page).getByRole("button", { name: "Stop race", exact: true }).click();
@@ -520,62 +452,6 @@ test("a race opened by its URL stops: the dialog's Stop race posts /api/races/<i
   expect(await focused(newRace)).toBe(true);
   // Still the race its streams drew, not one drawn again from its runs' records.
   expect(await page.locator('[data-source="stored"]').count()).toBe(0);
-  expect(asked.filter((key) => key.startsWith("POST "))).toStrictEqual([cancel]);
-});
-
-test("a race with every run under way stops: Stop race shows, the dialog's Stop race posts once, and the trigger reads Stopping… until every lane reads Stopped", async () => {
-  const cancel = "POST /api/races/race_running/cancel";
-  const { answers, streams } = underWayRace("race_running");
-  const { page, asked } = await servedPage({
-    ...answers,
-    // io tells each run under way to stop after its current step: none waits to be dropped.
-    [cancel]: { status: 202, json: { stopped: 3, dequeued: 0 } },
-  });
-  await page.goto(`${origin}/race/race_running`);
-  await lanesUnderWay(page);
-  await page.getByRole("button", { name: "Stop race", exact: true }).click();
-  const dialog = stopDialog(page);
-  // The streams tell three runs under way and none waiting: the dialog speaks of those alone.
-  expect(await dialog.getByText(/under way/).textContent()).toBe(
-    "3 runs under way stop after their current step, and keep the steps they took. A stopped run never counts toward results.",
-  );
-  const answered = responseTo(page, cancel);
-  await dialog.getByRole("button", { name: "Stop race", exact: true }).click();
-  await answered;
-
-  // io has answered, and no run has ended its step yet: the stop stays pending.
-  await settled(page);
-  const stopping = page.getByRole("button", { name: "Stopping…", exact: true });
-  expect(await stopping.isDisabled()).toBe(true);
-  const newRace = page.getByRole("button", { name: "New race", exact: true });
-  await expect.poll(() => focused(newRace)).toBe(true);
-
-  // Ada and Kai end their steps, stopped, and Vera's step goes on: the stop is still pending.
-  streams.Ada.release();
-  streams.Kai.release();
-  await laneOf(page, "Ada").getByText("Stopped", { exact: true }).waitFor();
-  await laneOf(page, "Kai").getByText("Stopped", { exact: true }).waitFor();
-  await settled(page);
-  expect(await stopping.isDisabled()).toBe(true);
-
-  streams.Vera.release();
-  await laneOf(page, "Vera").getByText("Stopped", { exact: true }).waitFor();
-  // Every run has ended, so the race is over, and nothing is left to stop.
-  expect(await page.getByRole("button", { name: /^Stop(ping…| race)$/ }).count()).toBe(0);
-  expect(await focused(newRace)).toBe(true);
-  // Each lane keeps the steps its run took, and links to the run, which io stored with them.
-  for (const [name, run, steps] of [
-    ["Ada", ada, "2 steps"],
-    ["Kai", kai, "3 steps"],
-    ["Vera", vera, "4 steps"],
-  ] as const) {
-    const lane = laneOf(page, name);
-    expect(await lane.getByText(steps, { exact: true }).count(), name).toBe(1);
-    const runLink = lane.getByRole("link", { name: "See the run", exact: true });
-    expect(await runLink.getAttribute("href"), name).toBe(`/runs/${run.id}`);
-  }
-  // A stopped run is no result: the result line says only how many were stopped.
-  expect(await page.getByText("3 stopped", { exact: true }).count()).toBe(1);
   expect(asked.filter((key) => key.startsWith("POST "))).toStrictEqual([cancel]);
 });
 

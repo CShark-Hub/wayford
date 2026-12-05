@@ -277,8 +277,6 @@ export function RaceView({
   const stoppedCount = lanes.filter((lane) => stopped(lane.view)).length;
   // The runs that count: a stopped run is no result.
   const counted = runs.length - stoppedCount;
-  // A race whose every run was stopped has no result to analyse: the Analyst would only refuse.
-  const analysable = counted > 0;
   // The result line's clauses after its k/n: "got through", then how many were stopped and how
   // many streams were lost, each only when there are any.
   const resultClauses = [
@@ -332,11 +330,7 @@ export function RaceView({
                 returnFocusTo={newRace}
               />
             ) : null}
-            {!over ? null : reportTask === undefined ? (
-              analysable ? (
-                <AnalyseLink taskId={task.id} variant="default" size="default" />
-              ) : null
-            ) : (
+            {!over ? null : reportTask !== undefined ? (
               <Link
                 to="/report/$taskId"
                 params={{ taskId: reportTask }}
@@ -344,6 +338,8 @@ export function RaceView({
               >
                 See the report
               </Link>
+            ) : counted === 0 ? null : (
+              <AnalyseLink taskId={task.id} variant="default" size="default" />
             )}
           </div>
           {stop?.error === undefined ? null : (
@@ -366,7 +362,7 @@ export function RaceView({
                   </>
                 )}
               </p>
-              {reportTask === undefined || !analysable ? null : (
+              {reportTask === undefined || counted === 0 ? null : (
                 <AnalyseLink taskId={task.id} variant="ghost" size="sm" />
               )}
             </div>

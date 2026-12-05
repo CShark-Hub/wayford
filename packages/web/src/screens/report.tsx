@@ -86,11 +86,10 @@ const ANALYSED_AT = new Intl.DateTimeFormat("en-GB", {
 
 /**
  * "Left out: 2 older runs, 3 runs on the llm backend, 1 stopped run." with zero terms dropped;
- * none, nothing. A stopped run (#6) is no result on either backend, so it has its own term. A
- * report stored before #6 has no count of them, which reads as none.
+ * none, nothing. A stopped run (#6) is no result on either backend, so it has its own term.
  */
 function leftOutLine(report: Report): string | undefined {
-  const { olderRuns, otherBackend, sweepRuns, cancelledRuns = 0 } = report.leftOut;
+  const { olderRuns, otherBackend, sweepRuns, cancelledRuns } = report.leftOut;
   const other = report.backend === "jev" ? "llm" : "jev";
   const terms = [
     olderRuns > 0 ? count(olderRuns, "older run") : undefined,

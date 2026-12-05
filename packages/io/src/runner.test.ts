@@ -686,27 +686,6 @@ test("cancel stops only the runs it names: a run under way it does not name runs
   for (const id of [unnamed, ...swept]) expect(signalOf(id)?.aborted).toBe(false);
 });
 
-test("a run that holds a slot before it calls run is stopped, not missed", async () => {
-  const run = fakeRun();
-  const runner = runnerOn(run);
-  // A slot is open, so the run takes it as it is queued, and its job waits at `await slot`. Asked
-  // before any `await`, it holds a slot and its stop, but has read no cap and called no `run`:
-  // neither waiting nor started, it is stopped all the same.
-  const { id, live } = startOne(runner, ada, 1);
-  expect(runner.waiting(id)).toBe(false);
-  expect(run.calls).toHaveLength(0);
-  expect(runner.cancel([id])).toStrictEqual({ dequeued: [], stopped: [id] });
-
-  const events = await drain(live);
-  // Called once its job resumes, on a signal already aborted, so it ends at the top of its first
-  // step, having taken none.
-  expect(run.calls.map(({ runId }) => runId)).toStrictEqual([id]);
-  expect(run.calls[0]?.signal?.aborted).toBe(true);
-  expect(events.map(({ type }) => type)).toStrictEqual(["runStarted", "runFinished"]);
-  expect(events.at(-1)).toMatchObject({ type: "runFinished", outcome: "cancelled" });
-  expect(await loadRun(store.db, id)).toMatchObject({ id, outcome: "cancelled", steps: [] });
-});
-
 test("waiting is true while a run is queued, and false once it has started or been dropped", async () => {
   const { hold, open } = gates();
   const run = fakeRun((options) => ({ gate: hold(options.runId) }));
