@@ -160,7 +160,7 @@
         "personaIds": ["prof_vera"]
       }
     ],
-    "leftOut": { "olderRuns": 2, "otherBackend": 3, "sweepRuns": 0 },
+    "leftOut": { "olderRuns": 2, "otherBackend": 3, "sweepRuns": 0, "cancelledRuns": 1 },
     "unevidencedClosures": [
       {
         "profileId": "prof_vera",

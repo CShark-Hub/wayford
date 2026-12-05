@@ -1068,7 +1068,8 @@ describe("a wasted step (issue #114)", () => {
     },
   );
 
-  test.each(["success", "gave_up", "cancelled"] as const)(
+  // A stop may follow a wasted step too: see "a run a stop ended under way (#6)".
+  test.each(["success", "gave_up"] as const)(
     "a wasted last step under %s throws: that ending needs an action that landed",
     (outcome) => {
       const stream = [started, ...stepEvents(0), observedAt(1), wasted(), endAt(1, outcome)];
@@ -1077,6 +1078,67 @@ describe("a wasted step (issue #114)", () => {
       );
     },
   );
+});
+
+describe("a run a stop ended under way (#6)", () => {
+  // A stop is read at the top of a step, so the step under way ends first: the run keeps every
+  // step it took, and the last one landed or was wasted, never cut off partway.
+  const started = runEventFixtures[0];
+  if (started?.type !== "runStarted")
+    throw new Error("the fixture stream must open with runStarted");
+  /** The stop read at the top of step 4: it points at step 3, the last step observed. */
+  const stop: Extract<RunEvent, { type: "runFinished" }> = {
+    type: "runFinished",
+    runId: started.runId,
+    stepIndex: 3,
+    timestamp: "2026-09-22T10:00:12.500Z",
+    outcome: "cancelled",
+    durationMs: 12500,
+    cost: { tokensIn: 6560, tokensOut: 960, usd: 0.0163 },
+    videoPath: "runs/run_vera-hard-1/video.webm",
+    tracePath: "runs/run_vera-hard-1/trace.zip",
+  };
+
+  test("a cancelled run may end on a wasted step, and never on an incomplete one", () => {
+    const { steps } = runResultFixture;
+    const [, , landed, wasted] = steps;
+    if (!wasted || !("wasted" in wasted)) throw new Error("fixture step 3 must be wasted");
+    const stoppedAfter = (taken: unknown[]) =>
+      RunResult.safeParse({ ...runResultFixture, outcome: "cancelled", steps: taken });
+    // A stop may follow a step that landed, and a wasted one, as the cap may.
+    expect(stoppedAfter(steps.slice(0, 3)).success).toBe(true);
+    expect(stoppedAfter(steps.slice(0, 4)).success).toBe(true);
+    // A step cut off partway is a crash's or a limit's: no stop lands inside a step.
+    const { urlAfter: _urlAfter, ...planned } = completeStep(landed, "fixture step 2");
+    const cut = stoppedAfter([...steps.slice(0, 2), { ...planned, incomplete: true }]);
+    expect(cut.error?.issues.map((issue) => issue.message)).toEqual([
+      "step 2 is incomplete but the run ended cancelled; only error or budget_exceeded may leave the last step incomplete",
+    ]);
+  });
+
+  test("a stream stopped under way folds to cancelled, its steps kept", () => {
+    // Steps 0 to 3 as the fixture stream took them, the wasted one last, then the stop.
+    const taken = runEventFixtures.filter((e) => e.type !== "runFinished" && e.stepIndex <= 3);
+    const result = runResultFromEvents([...taken, stop]);
+    expect(result.outcome).toBe("cancelled");
+    expect(result.steps).toEqual(runResultFixture.steps.slice(0, 4));
+    expect(result.simulatedMs).toBe(4182 + 3120 + 3774 + 2700);
+    // The run's clock, bill and recording come from the stop, as any run's come from its end.
+    const { durationMs, cost, videoPath, tracePath } = stop;
+    expect(result).toMatchObject({ durationMs, cost, videoPath, tracePath });
+    expect(result).not.toHaveProperty("limit");
+
+    // A stop read at the top of step 0 leaves the run no step to keep.
+    const atOnce = {
+      stepIndex: 0,
+      timestamp: "2026-09-22T10:00:00.500Z",
+      durationMs: 500,
+      cost: { tokensIn: 0, tokensOut: 0, usd: 0 },
+    };
+    const unstepped = runResultFromEvents([started, { ...stop, ...atOnce }]);
+    expect(unstepped.outcome).toBe("cancelled");
+    expect(unstepped.steps).toEqual([]);
+  });
 });
 
 describe("a stream that is not exactly one run", () => {

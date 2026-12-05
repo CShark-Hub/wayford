@@ -39,13 +39,19 @@ test("a stop record is accepted, and a race without one still parses", () => {
   }
 });
 
-test("a stop naming a run outside the race, a run twice or none, with an extra key, or at no datetime is refused", () => {
+test("a stop that dropped no run records an empty dequeued", () => {
+  // A stop on a race whose runs are all under way, the common case on the Race screen, drops none
+  // (#6). It is recorded all the same, so a race opened again says it was stopped.
+  const cancelled = { at: "2026-09-22T10:00:20.000Z", dequeued: [] };
+  expect(Race.parse({ ...raceFixture, cancelled }).cancelled).toStrictEqual(cancelled);
+});
+
+test("a stop naming a run outside the race or a run twice, with an extra key, or at no datetime is refused", () => {
   const [dropped] = raceFixture.cancelled?.dequeued ?? [];
   const at = "2026-09-22T10:00:20.000Z";
   for (const cancelled of [
     { at, dequeued: ["run_zoya-past-order-1"] },
     { at, dequeued: [dropped, dropped] },
-    { at, dequeued: [] },
     // The stop's answer counts the runs under way it ends; the record keeps none of that.
     { at, dequeued: [dropped], stopped: 0 },
     { at: "yesterday", dequeued: [dropped] },
