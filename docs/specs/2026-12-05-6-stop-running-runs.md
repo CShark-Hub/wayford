@@ -1,11 +1,11 @@
 # #6 — Stop a race from the Race screen, slice 2: spec
 
 Task: issue [CShark-Hub/wayford#6](https://github.com/CShark-Hub/wayford/issues/6), "Stop a race from the Race screen", slice 2 of the issue's two ("Possible slicing"): stopping the runs under way at the step boundary. Slice 1 is PR #48, merged 2026-11-23 (`docs/specs/2026-11-08-6-stop-race.md`). This slice closes the issue, so the PR is `Fix #6`. Size: the top of L. It touches one of the seven contracts (`RunResult`'s refine) and two schemas beside them (`Race`, `Report`), the Actor loop, io's runner, its race and report code, and the Race and Report screens: about forty files, most by a few lines · Branch: `feature/6-stop-running-runs` · Date: 2026-12-05
-Status: draft
+Status: approved 2026-12-05 (auto)
 
 ## Goal
 
-Stop race ends every run of the race. A run still waiting for a slot never starts, as in slice 1. A run under way stops at the end of its current step, and is stored as `cancelled` with the steps it took. A stopped run counts toward nothing: not k/n, not the Analyst, not a sweep.
+Stop race ends every run of the race. A run still waiting for a slot never starts, as in slice 1. A run under way stops at the end of its current step, and is stored as `cancelled` with the steps it took, unless that step ended it first. A stopped run counts toward nothing: not k/n, not the Analyst, not a sweep.
 
 ## Constraints that bind
 
@@ -69,7 +69,7 @@ export const RaceCancel = z.object({ at: z.iso.datetime(), dequeued: z.array(Run
 ### core: the report (`packages/core/src/report.ts`)
 
 - `ReportSeed.outcome` becomes `RunOutcome.exclude(["cancelled"])`: a report never reads a stopped run. No report stored before this holds one, since no run was stored `cancelled` before this slice.
-- `Report.leftOut` gains `cancelledRuns: Count.optional()`: the stopped runs the report left out. A report written from now on always carries it, 0 included. It is absent on a report stored before this slice, which reads as none.
+- `Report.leftOut` gains `cancelledRuns: Count.optional()`: the stopped runs the report left out, on either backend. A report written from now on always carries it, 0 included. It is absent on a report stored before this slice, which reads as none. `otherBackend`'s doc says it counts results only. No report stored before this slice can tell the difference, since no run was stored `cancelled` before it.
 - The fixture `reports.json`'s first report, the full one, gains `"cancelledRuns": 1`.
 
 ### io: the runner (`packages/io/src/runner.ts`)
@@ -90,7 +90,7 @@ export interface Runner {
 ```
 
 - `start` makes one `AbortController` per run as it queues the run, kept in a map by run id, and hands its signal to `job`. It is made with the run's queue place, not when the run takes its slot. Otherwise a run handed a slot whose job has not yet resumed would be neither waiting nor stoppable, and a stop in that moment would miss it.
-- `job` passes `signal` to `run` (`RunFn` is `Omit<RunActorOptions, "browser">`, so it takes the key). Once `run` settles, the job deletes the controller before `slots.free()` and `closeOut`, so a run that has finished is never counted as stopped.
+- `job` passes `signal` to `run` (`RunFn` is `Omit<RunActorOptions, "browser">`, so it takes the key). The job deletes the controller as it leaves its slot, right before `slots.free()` and `closeOut`, on both paths: once `run` settles, and when the set's cap read rejected and `run` was never called. So a run that has finished is never counted as stopped.
 - `cancel` drops the waiting runs first, as in slice 1, and deletes their controllers. Then, for each other id, it aborts a controller that is held and not yet aborted. It returns the runs dropped, in queue order as in slice 1, and the runs told to stop, in `ids`' order. It acts on the ids it is given and on no other run.
 - A run told to stop that ends `success`, `gave_up` or `budget_exceeded` in its current step keeps that outcome: the stop came too late to change it. `stopped` counts runs told to stop, not runs that end `cancelled`.
 - The header's account of a run's life gains the stop of a run under way.
@@ -105,9 +105,9 @@ export interface Runner {
 
 ### io: the report (`packages/io/src/analyst-runs.ts`, `packages/io/src/analyst.ts`, `packages/io/src/analyst-text.ts`)
 
-- `selectRuns` leaves out a `cancelled` run and counts it in `leftOut.cancelledRuns`. The reasons are checked in this order: a sweep run, a run on the other backend, a stopped run, an older run of a persona and seed already chosen. So a stopped run never takes its persona and seed's place, and the latest run of that pair that is a result is read in its stead.
-- `defaultBackend` reads only the runs that are results: no sweep run and no stopped run. A task whose only Jev runs were stopped then defaults to the LLM, whose runs it can read.
-- `analyseAndStore` still refuses with no run chosen, before any model call: the issue's "with none finished, the Analyst refuses". Its error, today "no runs of task_x on llm; none on jev", names the stopped runs on the backend when there are any: "no runs of task_x on llm but 3 stopped runs; none on jev". `routes/reports.ts`'s 404 doc says so.
+- `selectRuns` leaves out a `cancelled` run and counts it in `leftOut.cancelledRuns`. The reasons are checked in this order: a sweep run, a stopped run, a run on the other backend, an older run of a persona and seed already chosen. A stopped run is no result on either backend, so it counts as stopped wherever it ran, and `otherBackend` counts only results the other backend could read. A stopped run never takes its persona and seed's place either: the latest run of that pair that is a result is read in its stead.
+- `defaultBackend` reads the backends of the results: the runs that are neither sweep runs nor stopped. With no result, it reads every run that is no sweep run, stopped ones included, as today. So a task whose only Jev runs were stopped defaults to the LLM, whose runs it can read, and a race whose runs were all stopped refuses on the backend it ran on. Jev, as today, when the runs are on both backends or there is none.
+- `analyseAndStore` still refuses with no run chosen, before any model call: the issue's "with none finished, the Analyst refuses". Its error, today "no runs of task_x on llm; none on jev", adds the stopped runs when there are any: "no runs of task_x on llm; none on jev; 3 stopped runs left out". A Race-screen race runs on the LLM and "Analyse this race" names no backend, so a race whose runs were all stopped gets exactly that line in the Report screen's fault. `routes/reports.ts`'s 404 doc says so.
 - `reportText`'s left-out line adds ", N stopped runs" when `cancelledRuns` is above zero. A report stored before this has no count to print.
 - `personaResults` is unchanged. It reads only chosen runs, and `PersonaResult.parse` now refuses a cancelled seed, which `selectRuns` keeps out.
 
@@ -129,6 +129,7 @@ export interface Runner {
 - A stopped lane's detail line depends on whether the run started. One io stored had started, and a stop ended it at a step's end: "Stopped with the race: the steps it took are kept". One with no record, dropped before it started, keeps "Never started: it was still waiting for a slot". `detailOf` takes the fold's `stored`. A live lane's `stored` is `runStored(events)`: `runStarted` and a terminal event. So a dropped run, whose stream is one `runFinished`, reads as never started, and a stopped run under way as stopped. `STOPPED_LANE`, from the race's record, is not stored, and `storedLane` always is.
 - The issue's "Stopped at step N" is the lane as it stands: the outcome word Stopped beside the steps line, "3 steps", with a pip for each step taken. The lane is neutral and its avatar dimmed with no state, as slice 1 drew a dropped run.
 - The note under New race, while the race runs: "io keeps running this race, and the Race tab brings you back to it. A new race queues its runs behind these until they end or the race is stopped." That is the issue's offer to stop in that note, which slice 1 left for this slice.
+- `race-view.tsx`'s header ("that a stopped run never started", and the avatar of "a run a stop dropped before it started") and `stopped()`'s doc ("io gives `cancelled` only to a run it dropped…") say what a stop under way does too.
 - k/n, the finish order and the avatar are as slice 1 left them. A stopped run is left out of k/n and listed with its word and clock among the runs that did not get through. `ENDED_STATES.cancelled` stays `idle`, drawn dimmed with no state. `avatar-state.ts`'s and `race.ts`'s comments that say a cancelled run never started now say what a stop under way does.
 
 ### web: the screens (`packages/web/src/screens/arena.tsx`, `packages/web/src/screens/report.tsx`)
@@ -147,7 +148,7 @@ export interface Runner {
 ### Docs
 
 - `docs/PLAN.md`:
-  - **F5 AC5**'s last two sentences: "Stop race" on the Race screen ends each run of the race `cancelled`. A run still waiting for a slot ends before it starts. A run under way ends at the end of its current step, and its record keeps the steps it took. A stopped run is no result, so it never counts in k/n, the Analyst or a sweep (#6).
+  - **F5 AC5**'s last two sentences: "Stop race" on the Race screen ends each run of the race. A run still waiting for a slot ends `cancelled` before it starts. A run under way ends after its current step, `cancelled` unless that step ended it first, and its record keeps the steps it took. A stopped run is no result, so it never counts in k/n, the Analyst or a sweep (#6).
   - **F7 AC2**: "sweep runs left out" becomes "sweep runs and stopped runs left out".
 - `docs/DESIGN.md`, the Race row: "Stop race" shows while the race runs. Once confirmed, the waiting runs never start and the runs under way stop after their current step (#6).
 
@@ -166,12 +167,13 @@ export interface Runner {
 | `packages/io/src/test-app.ts` | `fakeRun` ends `cancelled` once its gate opens on an aborted signal, as `runActor` ends at its next step |
 | `packages/io/src/routes/races.ts`, `routes/races.test.ts` | `stopped` counted; the record for a stop that dropped none; the 500's message; the docs |
 | `packages/io/src/routes/runs.ts` | Docs: a run stopped under way is stored |
+| `packages/io/src/db/races.ts` | Docs: `updateRace` records a stop, which may have dropped no run |
 | `packages/io/src/analyst-runs.ts`, `analyst-runs.test.ts` | Stopped runs left out and counted; `defaultBackend` over results |
 | `packages/io/src/analyst.ts`, `analyst.test.ts` | The refusal's message names stopped runs |
 | `packages/io/src/analyst-text.ts`, and its test | The left-out line names stopped runs |
 | `packages/io/src/routes/reports.ts` | Docs: the 404 when every run was stopped |
 | `packages/web/src/arena/stop-race.tsx`, `stop-race.test.tsx` | The body's copy, the record and answer lines |
-| `packages/web/src/arena/race-view.tsx`, `race-view.test.tsx` | The button whenever the race runs, the stopped lane's detail, the note under New race |
+| `packages/web/src/arena/race-view.tsx`, `race-view.test.tsx` | The button whenever the race runs, the stopped lane's detail, the note under New race; the header and `stopped()`'s doc, which say a stopped run never started |
 | `packages/web/src/arena/race.ts`, `race.test.tsx` | Docs; the folds of a run stopped under way, live and stored |
 | `packages/web/src/arena/avatar-state.ts` | Docs |
 | `packages/web/src/screens/arena.tsx`, `arena.test.tsx` | `pending` from the record; `TooManyToFollow` offers the stop while running; its lines |
@@ -191,7 +193,7 @@ Slice 1 met boxes 4 and 5 and part of box 1, 2 and 3. This slice finishes all si
 |---|---|
 | 1. Confirming "Stop race" ends every lane of the race; none stays running in `GET /races/:id` | `routes/races.test.ts`: "a stop on a race whose runs are under way answers 202 with them stopped, each ends cancelled after its current step and is stored, and the race then reads finished". Slice 1's "a stop drops every waiting run and the race finishes" still passes. `arena.browser.test.ts`: "a race with every run under way stops: Stop race shows, the dialog's Stop race posts once, and the trigger reads Stopping… until every lane reads Stopped" |
 | 2. Queued runs never start; running runs stop after at most one more step | Queued: slice 1's `runner.test.ts` tests. Running: `actor-loop.browser.test.ts`, "a stop during step 0 ends the run at the top of step 1, cancelled, with step 0 kept and no second observation" and "a stop before step 0 ends the run with no step". `runner.test.ts`: "cancel aborts the signal of a run under way, which ends cancelled and is stored" |
-| 3. Cancelled runs are stored with outcome `cancelled` and excluded from k/n, the Analyst and the sweep | Stored: the runner and route tests above, and `run.test.ts`'s fold. k/n: slice 1's `race-view.test.tsx` "the k/n line leaves stopped runs out", plus a run stopped under way. The Analyst: `analyst-runs.test.ts`, "a stopped run is left out and counted, and the latest result of its persona and seed is read in its stead"; `analyst.test.ts`, "with every run stopped, the Analyst refuses before any model call". The sweep: by construction. A sweep starts from the CLI (`routes/sweeps.ts` has no `POST`), so its runs run on the CLI process's own runner, belong to no race, and are never named to `cancel`, whose only caller is `racesRoute`. `runner.test.ts`, "cancel stops only the runs it names: a run under way it does not name runs on, its signal never aborted", shows a stop touches no other set |
+| 3. Cancelled runs are stored with outcome `cancelled` and excluded from k/n, the Analyst and the sweep | Stored: the runner and route tests above, and `run.test.ts`'s fold. k/n: slice 1's `race-view.test.tsx` "the k/n line leaves stopped runs out", plus a run stopped under way. The Analyst: `analyst-runs.test.ts`, "a stopped run is left out and counted on either backend, and the latest result of its persona and seed is read in its stead", and "defaultBackend reads the results' backend, and with every run stopped the backend they ran on"; `analyst.test.ts`, "with every run of an LLM race stopped, the Analyst refuses before any model call", its error pinned as "no runs of <task> on llm; none on jev; 3 stopped runs left out". The sweep: by construction. A sweep starts from the CLI (`routes/sweeps.ts` has no `POST`), so its runs run on the CLI process's own runner, belong to no race, and are never named to `cancel`, whose only caller is `racesRoute`. `runner.test.ts`, "cancel stops only the runs it names: a run under way it does not name runs on, its signal never aborted", shows a stop touches no other set |
 | 4. Cancel is idempotent, and works after a page reload | Slice 1's tests, plus `routes/races.test.ts`, "a second stop while the stopped runs finish answers 202 with zero counts and writes nothing", and `arena.test.tsx`, "a race opened again after its stop reads Stopping… and offers no second stop" |
 | 5. Dismissing the dialog stops nothing | Slice 1's `arena.browser.test.ts` test, run against a race whose runs are all under way |
 | 6. `pnpm lint`, `pnpm typecheck`, `pnpm test` pass; `check:self` passes on `/race` | The commands, and `pnpm --filter @wayford/web check:self`. `self-check.browser.test.ts`'s fit test: `race-live`, `race-detail` and `race-waiting` each show Stop race, and their three lanes fit 1280 × 720 with no scroll |
@@ -212,11 +214,11 @@ Slice 1 met boxes 4 and 5 and part of box 1, 2 and 3. This slice finishes all si
 | `stopped`'s meaning | Runs told to stop, which may still end `success`, `gave_up` or `budget_exceeded` in their current step | The runner cannot know how the step under way will end; the lanes and the records say how each did |
 | The record for a stop that dropped none | Written, with `dequeued: []`; `.min(1)` goes | The Race screen's races never queue, so most stops drop none. Without the record, a reopened race would offer the stop again and `TooManyToFollow` would not say it was stopped |
 | Naming the stopped runs in the record | No | Each keeps its own `cancelled` record, which a finished race reads |
-| A report's stopped runs | Left out in `selectRuns`, before the older-run check, and counted in `leftOut.cancelledRuns` | "A cancelled run is not a result"; "Everything else stored for the task is left out and counted"; before the older-run check, so the latest result of the persona and seed is read |
+| A report's stopped runs | Left out in `selectRuns` right after sweep runs, before the backend and older-run checks, and counted in `leftOut.cancelledRuns` | "A cancelled run is not a result"; "Everything else stored for the task is left out and counted". Before the backend check, so `otherBackend` counts only runs the other backend could read, and the refusal never points at stopped runs as readable; before the older-run check, so the latest result of the persona and seed is read |
 | `cancelledRuns` on older reports | Optional; absent reads as none | A stored report keeps parsing |
 | `ReportSeed.outcome` | Narrowed to exclude `cancelled` | Slice 1's follow-up; the schema then proves what `selectRuns` keeps out. No stored report can hold one |
-| `defaultBackend` | Reads results only: no sweep run, no stopped run | Otherwise a task whose only Jev runs were stopped defaults to Jev and refuses, while its LLM runs could be read |
-| The refusal with every run stopped | The existing 404 before any model call, its error naming the stopped runs | The issue's "with none finished, the Analyst refuses"; one path, a clearer reason |
+| `defaultBackend` | The results' backends; with no result, every run that is no sweep run, as today | Results only, a task whose only Jev runs were stopped would default to Jev and refuse while its LLM runs could be read. With no fallback, a race whose runs were all stopped would default to Jev and refuse naming the wrong backend (spec review) |
+| The refusal with every run stopped | The existing 404 before any model call, its error adding "N stopped runs left out" | The issue's "with none finished, the Analyst refuses"; one path, a clearer reason, worded as the report's own "Left out" line |
 | `reportText`'s count | Printed only when above zero | A report stored before this has none, and a stop is rare; the other three counts keep their wording |
 | When Stop race shows | Whenever the race is not over | Slice 1's follow-up; a race not over has a run under way or waiting |
 | The dialog's order | Runs under way first, then waiting runs; a sentence whose count is 0 is left out | The issue's example copy; on the Race screen most stops have no waiting run |
@@ -240,4 +242,9 @@ Slice 1 met boxes 4 and 5 and part of box 1, 2 and 3. This slice finishes all si
 
 ## Review note
 
-Not yet reviewed.
+Reviewed by `spec-reviewer` on 2026-12-05: ready after fixes, nothing blocking. Every finding was taken.
+
+- **A race whose runs were all stopped** (should) would get a refusal naming Jev and calling its stopped LLM runs readable ("no runs of task_x on jev; 3 on llm"). `defaultBackend` now falls back to every run that is no sweep run when there is no result. `selectRuns` also counts a stopped run before the backend check, and the refusal adds "N stopped runs left out". Those two go a step past the finding: `otherBackend` never counts a stopped run, so the refusal never points at one as readable.
+- **The Goal and PLAN F5 AC5** (should) said every run under way ends `cancelled`, against the decision that the end checks win. Both now say "unless that step ended it first".
+- **Stale docs** (nit): `db/races.ts`'s `updateRace` doc, and `race-view.tsx`'s header and `stopped()` doc, join the Files.
+- **The controller's lifecycle** (nit): the job deletes it as it leaves its slot, on the path where the set's cap read rejected too.
