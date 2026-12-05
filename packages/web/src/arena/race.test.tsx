@@ -17,7 +17,7 @@ import { FakeEventSource } from "../api/fake-event-source.js";
 import type { StreamStatus } from "../api/run-events.js";
 import { attributesOf, lineOf } from "../preview/rendered-markup.js";
 import { createAppRouter } from "../router.js";
-import { demoRace, droppedBy } from "./demo-race.js";
+import { demoRace, droppedBy, stoppedAfter } from "./demo-race.js";
 import {
   atStep,
   avatarStateOf,
@@ -767,13 +767,17 @@ describe("laneOutcome", () => {
 describe("storedLane: a finished run's lane from its stored record", () => {
   /**
    * Every way a run ends: through, crashed mid-run, gave up after wasted steps, over budget as
-   * recorded before #196, and out of time. A step-cap end needs as many steps as the fixture's cap
-   * of 20, so the clock stands for a budget run out that names its limit.
+   * recorded before #196, out of time, and stopped under way (#6), after a step that landed, after
+   * a wasted one, and before its first. A step-cap end needs as many steps as the fixture's cap of
+   * 20, so the clock stands for a budget run out that names its limit.
    */
   const ENDINGS: [string, readonly RunEvent[]][] = [
     ...RACE.map(({ run, events }): [string, readonly RunEvent[]] => [run.id, events]),
     ["over budget", overBudget],
     ["out of time", cutOffBy("clock")],
+    ["stopped after a step that landed", stoppedAfter(1)],
+    ["stopped after a wasted step", stoppedAfter(3)],
+    ["stopped before its first step", stoppedAfter()],
   ];
 
   test("draws what the live lane drew at the run's end: pips, steps, clock, state, narration, screenshot, outcome word", () => {
@@ -895,7 +899,7 @@ describe("a run a stop dropped from io's queue before it started (#6)", () => {
   });
 });
 
-describe("stillWaiting and underWay: the runs a stop drops, and those it leaves to run on (#6)", () => {
+describe("stillWaiting and underWay: the runs a stop drops, and those it stops after their current step (#6)", () => {
   const milo: StartedRun = { id: "run_milo-race-1", profileId: "prof_milo", seed: SEED };
   const zoya: StartedRun = { id: "run_zoya-race-1", profileId: "prof_zoya", seed: SEED };
   const five = [ada, kai, vera, milo, zoya];

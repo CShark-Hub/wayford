@@ -1058,7 +1058,7 @@ describe("a wasted step (issue #114)", () => {
     );
   });
 
-  test.each(["budget_exceeded", "error"] as const)(
+  test.each(["budget_exceeded", "error", "cancelled"] as const)(
     "a wasted last step is allowed under %s",
     (outcome) => {
       const stream = [started, ...stepEvents(0), observedAt(1), wasted(), endAt(1, outcome)];
@@ -1068,7 +1068,7 @@ describe("a wasted step (issue #114)", () => {
     },
   );
 
-  test.each(["success", "gave_up", "cancelled"] as const)(
+  test.each(["success", "gave_up"] as const)(
     "a wasted last step under %s throws: that ending needs an action that landed",
     (outcome) => {
       const stream = [started, ...stepEvents(0), observedAt(1), wasted(), endAt(1, outcome)];

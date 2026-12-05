@@ -29,9 +29,10 @@ export async function saveRace(db: Db, race: Race): Promise<void> {
 
 /**
  * Replace the document of the race stored under `race.id` with `race`, parsed on the way in as
- * `saveRace` parses it: how a stop records the runs it dropped (#6). `started_at` stays as
- * `saveRace` stored it. Throws `race_not_found` when no race is stored under that id, so a stop
- * never reads as recorded when nothing was written.
+ * `saveRace` parses it: how a stop records itself in the race, with the runs it dropped (#6). Those
+ * may be none, when every run it stopped was under way. `started_at` stays as `saveRace` stored it.
+ * Throws `race_not_found` when no race is stored under that id, so a stop never reads as recorded
+ * when nothing was written.
  */
 export async function updateRace(db: Db, race: Race): Promise<void> {
   const document = parseRow("races", race.id, Race, race);

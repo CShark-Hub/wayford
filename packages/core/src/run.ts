@@ -133,12 +133,14 @@ export type Sampling = z.infer<typeof Sampling>;
  * `error` is a crash. They are kept apart (`m0-05`, "Constraints") because
  * "the person gave up" and "the tool fell over" are different findings.
  *
- * `cancelled`: a person stopped the run's race (#6). It is not a result, so it
- * never counts in k/n, the Analyst or a sweep. Today io gives it only to a run
- * it dropped from the queue before it started. That run's stream is the one
- * `runFinished`, which never folds into a record, because a stream must open
- * with `runStarted`. It comes last, so a list printed in this order starts as
- * it did before #6.
+ * `cancelled`: a person stopped the run's race (#6). io gives it to two kinds
+ * of run. One is a run it dropped from the queue before it started: its stream
+ * is the one `runFinished`, which never folds into a record, because a stream
+ * must open with `runStarted`. The other is a run under way that a stop ended
+ * at the top of a step: its stream folds, and its record keeps the steps it
+ * took, the last one complete or wasted. Either is no result, so it never
+ * counts in k/n, the Analyst or a sweep. It comes last, so a list printed in
+ * this order starts as it did before #6.
  */
 export const RUN_OUTCOMES = [
   "success",
@@ -551,11 +553,13 @@ export type RunStep = z.infer<typeof RunStep>;
  *
  * At most the last step is incomplete, and only when the outcome is `error` or
  * `budget_exceeded`. A wasted step may stand anywhere, but as the last step
- * under those two outcomes only: `success` and `gave_up` end on an action that
- * landed. Those rules are a refine, so `.omit`, `.pick` and `.partial`
- * throw on this schema (`.extend` with new keys still works; overwriting a
- * key needs `.safeExtend`); derive a summary schema some
- * other way.
+ * under those two outcomes and `cancelled` only: `success` and `gave_up` end on
+ * an action that landed. A stop is read at the top of a step (#6), once the
+ * step before it has ended, so a `cancelled` run's last step is complete or
+ * wasted, never incomplete. Those rules are a refine, so `.omit`, `.pick` and
+ * `.partial` throw on this schema (`.extend` with new keys still works;
+ * overwriting a key needs `.safeExtend`); derive a summary schema some other
+ * way.
  *
  * `limit` stands only beside `budget_exceeded`. With `maxSteps` recorded, no
  * run has more steps than its cap, and one the cap ended has exactly that many.
@@ -620,7 +624,7 @@ export const RunResult = z
     const last = run.steps.length - 1;
     run.steps.forEach((step, i) => {
       if ("wasted" in step) {
-        if (i === last && run.outcome !== "error" && run.outcome !== "budget_exceeded") {
+        if (i === last && (run.outcome === "success" || run.outcome === "gave_up")) {
           ctx.addIssue({
             code: "custom",
             path: ["steps", i],
@@ -850,7 +854,9 @@ type StepDraft = {
  *
  * A run io dropped from its queue before it started streams one `runFinished`
  * `cancelled` and nothing else (#6); io never folds that stream, which opens
- * with no `runStarted`.
+ * with no `runStarted`. A run a stop ended under way streams the steps it took,
+ * then a `runFinished` `cancelled` that points at the last step observed, and
+ * folds as any run does: its record keeps those steps.
  *
  * A wasted step is stored as `WastedRunStep`. Any other step missing its
  * action or `urlAfter` is stored as incomplete; `RunResult` then rejects it

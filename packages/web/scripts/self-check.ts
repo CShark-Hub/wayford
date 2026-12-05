@@ -241,9 +241,10 @@ export function raceScreen({
 }
 
 /**
- * The Race with `waitingRace` started: Vera's run still waits for a slot, so the header offers Stop
- * race beside New race (#6), and her lane waits with no step. Her stream brings nothing, so `act`
- * waits on Ada's lane and Kai's alone, and the screen is ready once Stop race shows.
+ * The Race with `waitingRace` started: Kai's run is under way and Vera's still waits for a slot, so
+ * the header offers Stop race beside New race (#6), and her lane waits with no step. Her stream
+ * brings nothing, so `act` waits on Ada's lane and Kai's alone, and the screen is ready once Stop
+ * race shows.
  */
 function raceWaitingScreen(): SelfCheckScreen {
   return raceScreen({

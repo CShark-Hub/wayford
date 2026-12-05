@@ -65,12 +65,16 @@ export const ScoutLine = z.discriminatedUnion("status", [
 ]);
 export type ScoutLine = z.infer<typeof ScoutLine>;
 
-/** One seed of a persona's run set: the run the report read, how it ended, the routes left open. */
+/**
+ * One seed of a persona's run set: the run the report read, how it ended, the routes left open. A
+ * stopped run (`cancelled`, #6) is no result, so a report never reads one and no seed holds one. No
+ * report stored before #6 does either: no run was stored `cancelled` before it.
+ */
 export const ReportSeed = z
   .object({
     seed: Seed,
     runId: RunId,
-    outcome: RunOutcome,
+    outcome: RunOutcome.exclude(["cancelled"]),
     /** Route ids the filter left open in this seed, in walk order; null without a route table. */
     openRoutes: z.array(z.string().min(1)).nullable(),
   })
@@ -205,7 +209,18 @@ export const Report = z
     personas: z.array(PersonaResult).min(1),
     findings: z.array(Finding),
     /** Stored runs of the task the report did not read, so a reader knows they exist. */
-    leftOut: z.object({ olderRuns: Count, otherBackend: Count, sweepRuns: Count }).strict(),
+    leftOut: z
+      .object({
+        olderRuns: Count,
+        /** Runs on the other backend that are results. A stopped run is none, so it counts as
+         *  stopped wherever it ran. */
+        otherBackend: Count,
+        sweepRuns: Count,
+        /** The stopped runs (#6) the report left out, on either backend. A report stored before
+         *  #6 has no count, which parses as 0. */
+        cancelledRuns: Count.default(0),
+      })
+      .strict(),
     unevidencedClosures: z.array(UnevidencedClosure),
   })
   .strict()

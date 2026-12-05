@@ -9,7 +9,8 @@ import {
   taskFixtures,
 } from "./fixtures/index.js";
 import { hash } from "./random.js";
-import { PersonaResult, Report } from "./report.js";
+import { PersonaResult, Report, ReportSeed } from "./report.js";
+import { RUN_OUTCOMES } from "./run.js";
 
 /** A deep copy of a fixture report to break one rule on. */
 function copy(taskId: string): Report {
@@ -128,6 +129,18 @@ describe("fixtures", () => {
     const banned = ["impaired", "disabled", "blind", "can't see", "cannot see", "predict"];
     const source = JSON.stringify(reportFixtures).toLowerCase();
     for (const word of banned) expect(source).not.toContain(word);
+  });
+});
+
+describe("ReportSeed", () => {
+  test("a report seed never holds a cancelled run", () => {
+    // A stopped run is no result (#6), so a report never reads one. Every other ending is a seed's.
+    const [seed] = persona(copy(HARD), "prof_kai").seeds;
+    if (!seed) throw new Error("the fixture has no seed");
+    for (const outcome of RUN_OUTCOMES) {
+      const parsed = ReportSeed.safeParse({ ...seed, outcome });
+      expect(parsed.success, outcome).toBe(outcome !== "cancelled");
+    }
   });
 });
 

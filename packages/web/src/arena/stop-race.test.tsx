@@ -10,7 +10,7 @@ import {
 } from "./stop-race.js";
 
 /** The confirmation's words as the open dialog says them, with `counts` if the screen has them. */
-function body(counts: { waiting?: number; running?: number } = {}): string {
+function body(counts: { running?: number; waiting?: number } = {}): string {
   return lineOf(renderToStaticMarkup(<StopRaceBody {...counts} />));
 }
 
@@ -20,7 +20,7 @@ function body(counts: { waiting?: number; running?: number } = {}): string {
  */
 function trigger(pending: boolean) {
   const html = renderToStaticMarkup(
-    <StopRace waiting={2} running={3} pending={pending} onConfirm={() => {}} />,
+    <StopRace running={3} waiting={2} pending={pending} onConfirm={() => {}} />,
   );
   const buttons = [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/gs)];
   expect(buttons).toHaveLength(1);
@@ -28,27 +28,31 @@ function trigger(pending: boolean) {
   return { html, attributes: attributesOf(tag ?? ""), text: lineOf(text ?? "") };
 }
 
-test("with the lanes' counts: the runs a stop drops, those it leaves to finish, and that a stopped run never counts", () => {
-  expect(body({ waiting: 2, running: 3 })).toBe(
-    "2 runs still waiting for a slot won't start. 3 runs already under way finish, and their results count. A stopped run never counts toward results.",
+test("with the lanes' counts: the runs under way first, which stop after their step and keep their steps, then those that won't start, then that a stopped run never counts", () => {
+  expect(body({ running: 3, waiting: 2 })).toBe(
+    "3 runs under way stop after their current step, and keep the steps they took. 2 runs still waiting for a slot won't start. A stopped run never counts toward results.",
   );
 });
 
 test("one run each: one run, and the verbs agree with it", () => {
-  expect(body({ waiting: 1, running: 1 })).toBe(
-    "1 run still waiting for a slot won't start. 1 run already under way finishes, and its result counts. A stopped run never counts toward results.",
+  expect(body({ running: 1, waiting: 1 })).toBe(
+    "1 run under way stops after its current step, and keeps the steps it took. 1 run still waiting for a slot won't start. A stopped run never counts toward results.",
   );
 });
 
-test("with no run under way, the sentence on runs under way is left out", () => {
-  expect(body({ waiting: 2, running: 0 })).toBe(
+test("a sentence whose count is 0 is left out", () => {
+  // Every run under way, the common case on the Race screen: nothing waits for a slot.
+  expect(body({ running: 3, waiting: 0 })).toBe(
+    "3 runs under way stop after their current step, and keep the steps they took. A stopped run never counts toward results.",
+  );
+  expect(body({ running: 0, waiting: 2 })).toBe(
     "2 runs still waiting for a slot won't start. A stopped run never counts toward results.",
   );
 });
 
 test("without counts, on a screen that follows no stream: the same, said of runs in general", () => {
   expect(body()).toBe(
-    "Runs still waiting for a slot won't start. Runs already under way finish, and their results count. A stopped run never counts toward results.",
+    "Runs under way stop after their current step, and keep the steps they took. Runs still waiting for a slot won't start. A stopped run never counts toward results.",
   );
 });
 
@@ -77,17 +81,36 @@ test("while the stop is pending, the trigger reads Stopping… and cannot be pre
   expect(attributes["data-variant"]).toBe("outline");
 });
 
-test("a screen with no lanes tells the stop in a line: from the race's record, or from io's answer", () => {
-  expect(stopRecordLine(1)).toBe("Stopped: 1 run never started. The runs under way finish.");
-  expect(stopRecordLine(3)).toBe("Stopped: 3 runs never started. The runs under way finish.");
-  expect(stopAnswerLine(1)).toBe(
-    "Stopped: 1 run waiting for a slot won't start. The runs under way finish.",
+test("a screen with no lanes tells the stop from the race's record: the runs it dropped, if any, and that the runs under way stop", () => {
+  expect(stopRecordLine(1)).toBe(
+    "Stopped: 1 run never started, and the runs under way stop after their current step.",
   );
-  expect(stopAnswerLine(4)).toBe(
-    "Stopped: 4 runs waiting for a slot won't start. The runs under way finish.",
+  expect(stopRecordLine(3)).toBe(
+    "Stopped: 3 runs never started, and the runs under way stop after their current step.",
   );
-  // Nothing waited when the stop came: each run io had listed took a slot, or the race had finished.
-  expect(stopAnswerLine(0)).toBe("No run was still waiting for a slot, so nothing was stopped.");
+  // A stop on a race whose runs were all under way drops none. The record names no run under way,
+  // so the line counts none either.
+  expect(stopRecordLine(0)).toBe("Stopped: the runs under way stop after their current step.");
+});
+
+test("a screen with no lanes tells io's answer: the runs under way first, then those that won't start, each only when io counted any", () => {
+  expect(stopAnswerLine({ stopped: 3, dequeued: 2 })).toBe(
+    "Stopped: 3 runs under way stop after their current step, and 2 runs waiting for a slot won't start.",
+  );
+  expect(stopAnswerLine({ stopped: 1, dequeued: 1 })).toBe(
+    "Stopped: 1 run under way stops after its current step, and 1 run waiting for a slot won't start.",
+  );
+  expect(stopAnswerLine({ stopped: 4, dequeued: 0 })).toBe(
+    "Stopped: 4 runs under way stop after their current step.",
+  );
+  expect(stopAnswerLine({ stopped: 0, dequeued: 1 })).toBe(
+    "Stopped: 1 run waiting for a slot won't start.",
+  );
+  // io stopped nothing: every run had ended or was already stopping or closing out, or the race
+  // had finished.
+  expect(stopAnswerLine({ stopped: 0, dequeued: 0 })).toBe(
+    "Nothing was left to stop: every run had ended or was already stopping.",
+  );
 });
 
 test("a stop io did not confirm: its reason, and the way to see where the race stands", () => {
@@ -98,14 +121,15 @@ test("a stop io did not confirm: its reason, and the way to see where the race s
 
 test("nothing the stop says reads disabled", () => {
   const said = [
-    body({ waiting: 2, running: 3 }),
-    body({ waiting: 1, running: 1 }),
+    body({ running: 3, waiting: 2 }),
+    body({ running: 1, waiting: 1 }),
     body(),
     trigger(false).text,
     trigger(true).text,
     stopRecordLine(2),
-    stopAnswerLine(2),
-    stopAnswerLine(0),
+    stopRecordLine(0),
+    stopAnswerLine({ stopped: 3, dequeued: 2 }),
+    stopAnswerLine({ stopped: 0, dequeued: 0 }),
     stopFaultLine("io answered 502"),
   ].join(" ");
   expect(decode(said).toLowerCase()).not.toContain("disabled");

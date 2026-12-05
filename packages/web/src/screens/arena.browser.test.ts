@@ -10,11 +10,13 @@
  * - Two races running at once are both in the History, and each opens.
  * - A finished race stays in the History, links to its report, and opens from its runs' records,
  *   with no stream.
- * - A race with a run still waiting for a slot offers Stop race (#6). Its confirmation opens on
- *   "Keep running", and Esc and "Keep running" close it with nothing sent, Esc handing focus back
- *   to Stop race. Confirmed on a race opened by its URL, it posts one stop for the URL's race, the
- *   trigger reads "Stopping…" until the dropped run's end comes down its stream, and focus moves to
- *   New race. A stop io did not confirm says why in an alert, and Stop race can be pressed again.
+ * - A running race offers Stop race (#6), whether every run is under way or one still waits for a
+ *   slot. Its confirmation opens on "Keep running", and Esc and "Keep running" close it with nothing
+ *   sent, Esc handing focus back to Stop race. Confirmed on a race opened by its URL, it posts one
+ *   stop for the URL's race, focus moves to New race, and the trigger reads "Stopping…" until every
+ *   run has ended: a dropped run once its end comes down its stream, and a run under way once its
+ *   step has, Stopped with the steps it took. A stop io did not confirm says why in an alert, and
+ *   Stop race can be pressed again.
  * - A race of more runs than the browser follows live offers Stop race too, and tells io's answer
  *   in a status line.
  */
@@ -25,7 +27,7 @@ import { type Browser, chromium, type Locator, type Page, type Route } from "pla
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import type { Race } from "../api/races.js";
-import { demoRace, eventsOf, waitingRace } from "../arena/demo-race.js";
+import { demoRace, eventsOf, stoppedAfter, waitingRace } from "../arena/demo-race.js";
 import { stopAnswerLine, stopFaultLine } from "../arena/stop-race.js";
 
 // Starting Vite, its first transform of the app and launching Chromium take longer than vitest's
@@ -180,6 +182,35 @@ function navLink(page: Page, name: string) {
 /** `waitingRace` as io keeps it under `id`: running, with Vera's run still waiting for a slot. */
 function waitingRaceOf(id: string): Race {
   return { ...raceOf(id, "running", waitingRace.runs), waiting: waitingRace.waiting };
+}
+
+/**
+ * `demoRace`'s runs as a stop finds every one under way (#6): the race, running, under `id`, and
+ * each run's stream held open by `heldStream`, never released, so no run ends while the stop is
+ * offered.
+ */
+function underWayRace(id: string): Record<string, Answer> {
+  const answers: Record<string, Answer> = {
+    [`GET /api/races/${id}`]: { json: raceOf(id, "running") },
+  };
+  for (const run of [ada, kai, vera]) {
+    answers[`GET /api/runs/${run.id}/events`] = heldStream([]).answer;
+  }
+  return answers;
+}
+
+/** `underWayRace` drawn until a stop: its three lanes, and Stop race offered. */
+async function lanesUnderWay(page: Page) {
+  for (const name of ["Ada", "Kai", "Vera"]) await laneOf(page, name).waitFor();
+  await page.getByRole("button", { name: "Stop race", exact: true }).waitFor();
+}
+
+/** The response to the page's request `key`, by method and path, such as `POST /api/races`. */
+function responseTo(page: Page, key: string) {
+  return page.waitForResponse((response) => {
+    const request = response.request();
+    return `${request.method()} ${new URL(request.url()).pathname}` === key;
+  });
 }
 
 /** Stop race's confirmation, open. */
@@ -339,12 +370,10 @@ test("a finished race stays in the History, links to its report, and opens from 
 });
 
 test("the dialog opens on Keep running; Esc and Keep running close it and send nothing", async () => {
-  const { page, asked } = await servedPage({
-    "GET /api/races/race_waiting": { json: waitingRaceOf("race_waiting") },
-    ...streamsOf(waitingRace),
-  });
-  await page.goto(`${origin}/race/race_waiting`);
-  await lanesDrawn(page, "Waiting");
+  // Every run under way and none waiting: the stop is offered all the same.
+  const { page, asked } = await servedPage(underWayRace("race_running"));
+  await page.goto(`${origin}/race/race_running`);
+  await lanesUnderWay(page);
   // Found only while the dialog is closed: while it is open, the page behind it is hidden, and the
   // dialog's own "Stop race" is the one a role finds.
   const trigger = page.getByRole("button", { name: "Stop race", exact: true });
@@ -355,6 +384,10 @@ test("the dialog opens on Keep running; Esc and Keep running close it and send n
 
   await trigger.click();
   await dialog.waitFor();
+  // The streams tell three runs under way and none waiting: the dialog speaks of those alone.
+  expect(await dialog.getByText(/under way/).textContent()).toBe(
+    "3 runs under way stop after their current step, and keep the steps they took. A stopped run never counts toward results.",
+  );
   await expect.poll(() => focused(keep)).toBe(true);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -370,25 +403,26 @@ test("the dialog opens on Keep running; Esc and Keep running close it and send n
   expect(posts()).toStrictEqual([]);
 });
 
-test("a race opened by its URL stops: the dialog's Stop race posts /api/races/<id>/cancel once, and the trigger reads Stopping… until the waiting lane ends", async () => {
+test("a race opened by its URL stops: the dialog's Stop race posts /api/races/<id>/cancel once, and the trigger reads Stopping… until every lane has ended", async () => {
   const cancel = "POST /api/races/race_waiting/cancel";
   const veraStream = heldStream(waitingRace.dropped);
+  // Kai's, held until io ends his run after step 4, the step `waitingRace` leaves him in.
+  const kaiStream = heldStream(eventsOf(kai, stoppedAfter(4)));
   const { page, asked } = await servedPage({
     "GET /api/races/race_waiting": { json: waitingRaceOf("race_waiting") },
-    [cancel]: { status: 202, json: { stopped: 0, dequeued: 1 } },
+    [cancel]: { status: 202, json: { stopped: 1, dequeued: 1 } },
     ...streamsOf(waitingRace),
+    [`GET /api/runs/${kai.id}/events`]: kaiStream.answer,
     // Vera's, open and empty until io drops her waiting run.
     [`GET /api/runs/${vera.id}/events`]: veraStream.answer,
   });
   // A page of its own, opened on the race's URL: nothing is held from before, as after a reload,
-  // so the stop can only be keyed on the race id the URL names.
+  // so the stop can only be keyed on the race id the URL names. Kai's stream has brought nothing.
   await page.goto(`${origin}/race/race_waiting`);
-  await lanesDrawn(page, "Waiting");
+  await laneOf(page, "Ada").getByText("1st", { exact: true }).waitFor();
+  await laneOf(page, "Vera").getByText("Waiting", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Stop race", exact: true }).click();
-  const answered = page.waitForResponse((response) => {
-    const request = response.request();
-    return `${request.method()} ${new URL(request.url()).pathname}` === cancel;
-  });
+  const answered = responseTo(page, cancel);
   await stopDialog(page).getByRole("button", { name: "Stop race", exact: true }).click();
   const posted = (await answered).request();
   expect({
@@ -396,7 +430,7 @@ test("a race opened by its URL stops: the dialog's Stop race posts /api/races/<i
     body: posted.postDataJSON(),
   }).toStrictEqual({ contentType: "application/json", body: {} });
 
-  // io has answered, and Vera's stream has brought nothing yet: the stop stays pending.
+  // io has answered, and neither stream has brought anything since: the stop stays pending.
   await settled(page);
   const stopping = page.getByRole("button", { name: "Stopping…", exact: true });
   expect(await stopping.isDisabled()).toBe(true);
@@ -407,10 +441,17 @@ test("a race opened by its URL stops: the dialog's Stop race posts /api/races/<i
 
   veraStream.release();
   await laneOf(page, "Vera").getByText("Stopped", { exact: true }).waitFor();
-  // Nothing waits any more, so nothing is left to stop, though Kai's run is still under way.
+  // Nothing waits any more, but Kai's run is still in its step: the stop stays pending.
+  await settled(page);
+  expect(await stopping.isDisabled()).toBe(true);
+
+  kaiStream.release();
+  await laneOf(page, "Kai").getByText("Stopped", { exact: true }).waitFor();
+  // Every run has ended, so the race is over, and nothing is left to stop.
   expect(await page.getByRole("button", { name: /^Stop(ping…| race)$/ }).count()).toBe(0);
   expect(await focused(newRace)).toBe(true);
-  expect(await page.locator('[data-source="live"]').count()).toBe(1);
+  // Still the race its streams drew, not one drawn again from its runs' records.
+  expect(await page.locator('[data-source="stored"]').count()).toBe(0);
   expect(asked.filter((key) => key.startsWith("POST "))).toStrictEqual([cancel]);
 });
 
@@ -451,9 +492,11 @@ test("a race of more runs than the browser follows stops too: io's answer is tol
     ...raceOf("race_many", "running", six),
     waiting: six.slice(3).map(({ id }) => id),
   };
+  // io drops the three waiting, and tells the three under way to stop after their current step.
+  const stop = { stopped: 3, dequeued: 3 };
   const { page, asked } = await servedPage({
     "GET /api/races/race_many": { json: race },
-    [cancel]: { status: 202, json: { stopped: 0, dequeued: 3 } },
+    [cancel]: { status: 202, json: stop },
   });
   await page.goto(`${origin}/race/race_many`);
   await page.getByRole("button", { name: "Stop race", exact: true }).click();
@@ -461,8 +504,9 @@ test("a race of more runs than the browser follows stops too: io's answer is tol
 
   const told = page.getByRole("status");
   await told.waitFor();
-  expect(await told.textContent()).toBe(stopAnswerLine(3));
-  // Nothing waits after the stop, so nothing is left to stop.
+  expect(await told.textContent()).toBe(stopAnswerLine(stop));
+  // io's answer stands where Stop race stood: every run was stopped, so a second stop would stop
+  // nothing.
   expect(await page.getByRole("button", { name: /^Stop(ping…| race)$/ }).count()).toBe(0);
   expect(asked.filter((key) => key.startsWith("POST "))).toStrictEqual([cancel]);
   // The trigger went, so focus went to New race.

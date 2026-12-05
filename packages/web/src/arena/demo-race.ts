@@ -2,9 +2,10 @@
  * Test and check data, Node only: this file imports `@wayford/core/fixtures`, which reads its files
  * with `node:fs`, so no screen may import it. It holds `demoRace`, a race in progress built from
  * Vera's fixture run, `waitingRace`, the same race while one run still waits for a slot,
- * `eventsOf`, which makes fixture events a run's own, and `droppedBy`, the one event io streams for
- * a run a stop dropped. The race's tests import both races and `droppedBy` from here, and the
- * self-check serves the races, and the races it builds with `eventsOf`, to the Race.
+ * `eventsOf`, which makes fixture events a run's own, and what io streams for a run a stop ends
+ * (#6): `droppedBy`, the one event of a run dropped before it started, and `stoppedAfter`, the
+ * stream of a run ended under way. The race's tests import these from here, and the self-check
+ * serves the races, and the races it builds with `eventsOf`, to the Race.
  *
  * A module of its own so the self-check can load it. `check:self` runs under plain `tsx`, not Vite,
  * and `./fixture-race.js` reaches Vite's `import.meta.glob` through `./panel-state.js`. This file
@@ -100,6 +101,34 @@ export function droppedBy(run: StartedRun, timestamp = "2026-09-22T10:00:05.000Z
     durationMs: 0,
     cost: { tokensIn: 0, tokensOut: 0, usd: 0 },
   });
+}
+
+/**
+ * Vera's fixture run as a stop ends it under way (#6): her steps up to `last` as the fixture took
+ * them, then the `runFinished` `cancelled` the loop sends at the top of the next step, 500 ms after
+ * that step's last event, pointing at `last`, the last step it observed. It is the fixture's own
+ * end otherwise, so the run keeps its cost and recording, as a stopped run does. With no `last` the
+ * stop came before step 0: the run started, took no step, and its end points at step 0.
+ */
+export function stoppedAfter(last?: number): RunEvent[] {
+  const taken =
+    last === undefined
+      ? runEventFixtures.slice(0, 1)
+      : runEventFixtures.filter((event) => event.type !== "runFinished" && event.stepIndex <= last);
+  const [start] = taken;
+  const lastTaken = taken.at(-1);
+  if (start === undefined || lastTaken === undefined) throw new Error("the fixture holds no event");
+  const at = Date.parse(lastTaken.timestamp) + 500;
+  return [
+    ...taken,
+    RunEvent.parse({
+      ...runEventFixtures.at(-1),
+      stepIndex: last ?? 0,
+      timestamp: new Date(at).toISOString(),
+      outcome: "cancelled",
+      durationMs: at - Date.parse(start.timestamp),
+    }),
+  ];
 }
 
 /**

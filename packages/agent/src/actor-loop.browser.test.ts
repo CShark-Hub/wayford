@@ -2,9 +2,10 @@
  * `runActor` on the served target app, against the loop boxes of `tasks/s2-03-actor-loop.md`
  * (`docs/specs/2026-10-01-s2-03-actor-loop.md`, "Acceptance mapping"), of
  * `tasks/s2-10-memory-dice-budget.md`, of `tasks/s2-08-misclick.md` and of
- * `tasks/s2-09-simulated-time.md` (each spec's "Acceptance mapping"). The app is built and served
- * once, one Chromium serves every run, and each test writes its runs into a fresh temporary
- * directory.
+ * `tasks/s2-09-simulated-time.md` (each spec's "Acceptance mapping"), and against box 2 of issue
+ * #6, a stop that ends runs under way (`docs/specs/2026-12-05-6-stop-running-runs.md`). The app
+ * is built and served once, one Chromium serves every run, and each test writes its runs into a
+ * fresh temporary directory.
  *
  * No test reaches a model or a network: the Actor is `llmActor` on the fake adapter, and `fetch`
  * throws from the moment the app is up. The fake answers by element name, read from the turn it
@@ -115,7 +116,8 @@ interface Walked {
 /**
  * One run on the served app at its defaults, the run seed 7, a cap of 3 and the wall clock unless
  * told otherwise, the Actor answering from `answers` in order. `elsewhere` hands the run neither
- * the app's parameters nor its jargon list, as a run on another site gets (ADR 0003, D2).
+ * the app's parameters nor its jargon list, as a run on another site gets (ADR 0003, D2). `signal`
+ * is the run's stop (#6), which an answer can abort while its step is under way.
  */
 async function walk(scripted: {
   profile: Profile;
@@ -127,6 +129,7 @@ async function walk(scripted: {
   sweep?: RunSweep;
   elsewhere?: boolean;
   logger?: Logger;
+  signal?: AbortSignal;
 }): Promise<Walked> {
   const fake = fakeLlm({ actor: [...scripted.answers] });
   const events: RunEvent[] = [];
@@ -147,6 +150,7 @@ async function walk(scripted: {
     maxSteps: scripted.maxSteps ?? 3,
     ...(scripted.now === undefined ? {} : { now: scripted.now }),
     ...(scripted.sweep === undefined ? {} : { sweep: scripted.sweep }),
+    ...(scripted.signal === undefined ? {} : { signal: scripted.signal }),
   });
   // Whatever a test proves, every run returns the fold of the events it streamed.
   expect(result).toStrictEqual(runResultFromEvents(events));
@@ -1074,6 +1078,134 @@ describe("the budget ends a run on its simulated clock (B3)", () => {
     });
     expect(stepAt(ranOut.result, k)).not.toHaveProperty("urlAfter");
     expect(afterPlan(ranOut.events, k)).toStrictEqual(["runFinished"]);
+  });
+});
+
+describe("a stop (#6)", () => {
+  // The loop reads a stop at the top of each step and nowhere else, so the step under way ends
+  // whole. `walk` holds each stopped run to what it holds any run to: the record is the fold of
+  // the stream, and every request and step time is the one the stored steps give.
+
+  /**
+   * `answer`, given once `stop` is aborted: the stop lands while the model answers a step, so that
+   * step is under way.
+   */
+  const stopping =
+    (stop: AbortController, answer: ActorResponse | ((request: Request) => ActorResponse)) =>
+    (request: Request): ActorResponse => {
+      stop.abort();
+      return typeof answer === "function" ? answer(request) : answer;
+    };
+
+  /** Each event's type and step, in order. */
+  const sequence = (events: readonly RunEvent[]) =>
+    events.map((event) => `${event.type}@${event.stepIndex}`);
+
+  test("a stop during step 0 ends the run at the top of step 1, cancelled, with step 0 kept and no second observation", async () => {
+    const stop = new AbortController();
+    const lines: Record<string, unknown>[] = [];
+    const logger = pino(
+      { level: "info" },
+      { write: (line: string) => void lines.push(JSON.parse(line)) },
+    );
+    // Without the stop, step 1's click would reach the address and end the run success.
+    const { result, events, calls } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: taskOf("task_next-parcel"),
+      answers: [stopping(stop, click("link", "Your account")), click("link", "Delivery address")],
+      signal: stop.signal,
+      logger,
+    });
+
+    expect(result.outcome).toBe("cancelled");
+    expect(result).not.toHaveProperty("limit");
+    // Step 0 went on to its end, its action landed. Step 1 was neither observed nor asked about.
+    expect(kinds(result)).toStrictEqual(["complete"]);
+    expect(urlAfter(result.steps[0])).toBe(`${app.origin}/account`);
+    expect(sequence(events)).toStrictEqual([
+      "runStarted@0",
+      "stepObserved@0",
+      "narration@0",
+      "actionPlanned@0",
+      "actionPerformed@0",
+      "runFinished@0",
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(result.cost).toStrictEqual(costOf(1));
+    // The recording is kept, as at any end.
+    expect(result.videoPath).toMatch(/\.webm$/);
+    expect(result.tracePath).toMatch(/\.trace\.zip$/);
+    // One line says where the stop landed, on both clocks.
+    expect(lines.filter((line) => line.msg === "the run was stopped")).toStrictEqual([
+      expect.objectContaining({
+        step: 1,
+        simulatedMs: simulatedOf(result),
+        elapsedMs: expect.any(Number),
+      }),
+    ]);
+  });
+
+  test("a stop on a wasted step ends the run cancelled on that step", async () => {
+    const stop = new AbortController();
+    // Both of step 0's answers name a ref Ada was not shown. The stop lands with the first, and
+    // the step still asks its one retry. Without the stop, the run would give up on step 1.
+    const { result, events, calls } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: taskOf("task_next-parcel"),
+      answers: [stopping(stop, missing("e99")), missing("e98"), GIVE_UP],
+      signal: stop.signal,
+    });
+
+    expect(result.outcome).toBe("cancelled");
+    // A stopped run may end on a wasted step, as a capped one may.
+    expect(kinds(result)).toStrictEqual(["wasted"]);
+    expect(sequence(events)).toStrictEqual([
+      "runStarted@0",
+      "stepObserved@0",
+      "stepWasted@0",
+      "runFinished@0",
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(result.cost).toStrictEqual(costOf(2));
+    expect(RunResult.safeParse(result).success).toBe(true);
+  });
+
+  test("a stop before step 0 ends the run with no step and no model call, its recording kept", async () => {
+    // Without the stop, the run would give up on step 0.
+    const { result, events, calls, runDir } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: taskOf("task_next-parcel"),
+      answers: [GIVE_UP],
+      signal: AbortSignal.abort(),
+    });
+
+    expect(result.outcome).toBe("cancelled");
+    expect(sequence(events)).toStrictEqual(["runStarted@0", "runFinished@0"]);
+    expect(result.steps).toStrictEqual([]);
+    expect(calls).toHaveLength(0);
+    // The run's context opened before the stop was read, so it has a recording, kept on disk.
+    for (const file of [result.videoPath, result.tracePath]) {
+      expect(file).toBeDefined();
+      expect((await stat(join(runDir, file ?? ""))).size, file).toBeGreaterThan(0);
+    }
+  });
+
+  test("a stop during the step that reaches the goal leaves the run success", async () => {
+    const stop = new AbortController();
+    // The stop lands while the model answers step 1, whose click reaches the address. The step's
+    // end checks come before the top of the next step, where the stop is read.
+    const { result, events } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: taskOf("task_next-parcel"),
+      answers: [click("link", "Your account"), stopping(stop, click("link", "Delivery address"))],
+      signal: stop.signal,
+    });
+
+    // Not vacuous: the stop did land.
+    expect(stop.signal.aborted).toBe(true);
+    expect(result.outcome).toBe("success");
+    expect(kinds(result)).toStrictEqual(["complete", "complete"]);
+    expect(events.at(-1)).toMatchObject({ type: "runFinished", stepIndex: 1, outcome: "success" });
   });
 });
 

@@ -33,19 +33,25 @@ test("a stop record is accepted, and a race without one still parses", () => {
   const ids = raceFixture.runs.map(({ id }) => id);
   // A stop drops the tail of the queue, which can end mid-seed.
   const lastTwo = { at: "2026-09-22T10:00:20.000Z", dequeued: ids.slice(-2) };
-  for (const right of [unstopped, raceFixture, { ...raceFixture, cancelled: lastTwo }]) {
+  // A stop that found every run under way drops none, and is recorded all the same (#6).
+  const none = { ...lastTwo, dequeued: [] };
+  for (const right of [
+    unstopped,
+    raceFixture,
+    { ...raceFixture, cancelled: lastTwo },
+    { ...raceFixture, cancelled: none },
+  ]) {
     const label = "cancelled" in right ? JSON.stringify(right.cancelled) : "no stop";
     expect(Race.safeParse(right).success, label).toBe(true);
   }
 });
 
-test("a stop naming a run outside the race, a run twice or none, with an extra key, or at no datetime is refused", () => {
+test("a stop naming a run outside the race or a run twice, with an extra key, or at no datetime is refused", () => {
   const [dropped] = raceFixture.cancelled?.dequeued ?? [];
   const at = "2026-09-22T10:00:20.000Z";
   for (const cancelled of [
     { at, dequeued: ["run_zoya-past-order-1"] },
     { at, dequeued: [dropped, dropped] },
-    { at, dequeued: [] },
     // The stop's answer counts the runs under way it ends; the record keeps none of that.
     { at, dequeued: [dropped], stopped: 0 },
     { at: "yesterday", dequeued: [dropped] },

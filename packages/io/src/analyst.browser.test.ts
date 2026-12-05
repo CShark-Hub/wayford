@@ -299,7 +299,12 @@ describe("the report on the hard goal, over Ada, Kai and Vera on seeds 1 to 4", 
   });
 
   test("the sweep run, the older run and the run on the LLM are left out and counted", () => {
-    expect(report.leftOut).toStrictEqual({ olderRuns: 1, otherBackend: 1, sweepRuns: 1 });
+    expect(report.leftOut).toStrictEqual({
+      olderRuns: 1,
+      otherBackend: 1,
+      sweepRuns: 1,
+      cancelledRuns: 0,
+    });
     const read = new Set(report.personas.flatMap((p) => p.seeds.map((s) => s.runId)));
     expect(read).toStrictEqual(new Set(chosen.map((r) => r.id)));
   });

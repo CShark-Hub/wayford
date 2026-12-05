@@ -6,13 +6,13 @@
  * each lane is drawn from its event stream, after the clicks `act` makes. Run detail, as the list
  * opens it, is read for its source badge, and on Jev's step for the row of labels under the draw,
  * which ends inside the 720 px view. The race is read live, as race-live, again with a detail line
- * in every lane, and again with a run waiting for a slot and Stop race in its header, for its badge
- * and its fit in one 1280 × 720 view, and once every run has ended, for no badge at all, its floors
- * and its fit, and the links on to the report and each run, on a goal with a stored report and on
- * one without, and Back from the report finds it again, until New race clears it. Run detail's ←
- * and → are pressed on the page itself, and its screenshot crop is measured against the click
- * point and the flag that names the action. Each listed screen, once measured, is also scanned
- * with axe-core on the same page.
+ * in every lane, and again with a run waiting for a slot, each time with Stop race in its header,
+ * for its badge and its fit in one 1280 × 720 view, and once every run has ended, for no badge at
+ * all, its floors and its fit, and the links on to the report and each run, on a goal with a stored
+ * report and on one without, and Back from the report finds it again, until New race clears it.
+ * Run detail's ← and → are pressed on the page itself, and its screenshot crop is measured against
+ * the click point and the flag that names the action. Each listed screen, once measured, is also
+ * scanned with axe-core on the same page.
  */
 import { AxeBuilder } from "@axe-core/playwright";
 import { AXE_WCAG_TAGS, RunEvent, RunResult, type StartedRun, Sweep } from "@wayford/core";
@@ -351,7 +351,7 @@ function demoRuns(): [StartedRun, StartedRun, StartedRun] {
 /**
  * The Race opened as race-live is, with a detail line in every lane: Ada stuck, Kai's stream lost
  * to a message core rejects, and Vera's run ended by an error. Ada has not ended, so the race is
- * still live, and its header keeps the line that says why New race waits.
+ * still live, and its header keeps the line that says why New race waits, and Stop race (#6).
  */
 function raceDetailScreen(): SelfCheckScreen {
   const [ada, kai, vera] = demoRuns();
@@ -565,31 +565,29 @@ describe("on the web app", () => {
     test.each(
       (
         [
-          // No run waits for a slot in race-live or race-detail, so neither header offers a stop.
-          [listedScreen("race-live"), false, [WHOLE, WHOLE, WHOLE]],
-          [raceDetailScreen(), false, [CUT, CUT, CUT]],
-          // Vera's run waits, so Stop race joins New race in the header, and narrows the goal
-          // beside them.
-          [listedScreen("race-waiting"), true, [WHOLE, WHOLE, WAITING]],
+          // None of the three is over: a run is under way in each, and in race-waiting Vera's still
+          // waits for a slot. So each header offers Stop race beside New race (#6).
+          [listedScreen("race-live"), [WHOLE, WHOLE, WHOLE]],
+          [raceDetailScreen(), [CUT, CUT, CUT]],
+          [listedScreen("race-waiting"), [WHOLE, WHOLE, WAITING]],
         ] as const
-      ).flatMap(([screen, stop, expected]) =>
+      ).flatMap(([screen, expected]) =>
         SELF_CHECK_THEMES.map(
-          (theme) => [screen.name, THEME_NAMES[theme], screen, stop, expected, theme] as const,
+          (theme) => [screen.name, THEME_NAMES[theme], screen, expected, theme] as const,
         ),
       ),
     )(
-      "%s in %s: the header says live, and three lanes fit 1280 × 720 with no scroll",
-      async (_name, _theme, screen, stop, expected, theme) => {
+      "%s in %s: the header says live and offers Stop race, and three lanes fit 1280 × 720 with no scroll",
+      async (_name, _theme, screen, expected, theme) => {
         // Any of the races can be the tallest, so the fit is measured on each: padding a lane with
-        // no detail line would push race-live over 720 and leave race-detail as it was, and a
-        // header grown taller around Stop race would push race-waiting over alone.
+        // no detail line would push race-live over 720 and leave race-detail as it was.
         const page = await newPage();
         await checkScreen(page, app.origin, screen, theme);
         const header = page.locator("section[aria-labelledby='race-goal'] > header");
         expect(await header.locator('[data-source="live"]').count()).toBe(1);
         expect(await badges(page).count()).toBe(1);
         expect(await header.getByRole("button", { name: "Stop race", exact: true }).count()).toBe(
-          stop ? 1 : 0,
+          1,
         );
         // Whether each lane draws a detail line, and whether its box stays clear of the screenshot
         // and the link beside it, whatever its text; whether its clamp cuts its narration short;

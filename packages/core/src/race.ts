@@ -6,10 +6,12 @@
  * A race holds no status: whether it still runs is io's runner's to say, at read time, so no restart
  * can leave a race running for good. `RaceStatus` is that answer, as `GET /races` adds it.
  *
- * A stop (#6) is the one thing io writes into a race once it is stored: `cancelled` names the runs
- * it dropped from the queue before they started. Such a run leaves no record of its own, and a
- * restart wipes the runner's memory of it, so only the race can say it was stopped. That is no
- * status either: whether any run still runs is still the runner's to say.
+ * A stop (#6) is the one thing io writes into a race once it is stored: `cancelled` records a stop
+ * that stopped or dropped its runs, and names those it dropped from the queue before they started,
+ * if any. Such a run leaves no record of its own, and a restart wipes the runner's memory of it, so
+ * only the race can say it was stopped. A run the stop ended under way is stored with the outcome
+ * `cancelled`, so the race need not name it. The record is no status either: whether any run still
+ * runs is still the runner's to say.
  */
 import { z } from "zod";
 import { ProfileId, RaceId, RunId, Seed } from "./primitives.js";
@@ -24,13 +26,13 @@ export const StartedRun = z.object({ id: RunId, profileId: ProfileId, seed: Seed
 export type StartedRun = z.infer<typeof StartedRun>;
 
 /**
- * A stop of the race (#6): `at` is when the stop that dropped runs was confirmed, a timestamp,
- * never a decision; `dequeued` are the runs it dropped from io's queue before they started, in
- * queue order. A run listed here never started and is never stored.
+ * A stop of the race (#6): `at` is when the stop that stopped or dropped runs was confirmed, a
+ * timestamp, never a decision; `dequeued` are the runs it dropped from io's queue before they
+ * started, in queue order. A run listed here never started and is never stored. A run the stop
+ * found under way is not listed: it keeps its own record. So the list is empty when no run was
+ * waiting, the common case on the Race screen.
  */
-export const RaceCancel = z
-  .object({ at: z.iso.datetime(), dequeued: z.array(RunId).min(1) })
-  .strict();
+export const RaceCancel = z.object({ at: z.iso.datetime(), dequeued: z.array(RunId) }).strict();
 export type RaceCancel = z.infer<typeof RaceCancel>;
 
 /**

@@ -6,9 +6,10 @@
  *
  * 1. The run ended. `runFinished` with `success` is done, with `gave_up` or `budget_exceeded` gave
  *    up. `runFailed` is error, never gave up: the tool falling over is not the persona giving up.
- *    `runFinished` with `cancelled` is idle: a stop dropped the run from io's queue before it
- *    started (#6), so the persona never moved, and a person stopping the race is not the persona
- *    giving up either.
+ *    `runFinished` with `cancelled` is idle: a person stopped the race (#6), which dropped the run
+ *    from io's queue before it started or ended it after its current step, and a person stopping
+ *    the race is no state of the persona's, nor the persona giving up. The race draws a stopped
+ *    run's avatar dimmed, with no state, whether it had moved or not.
  * 2. Stuck: the last `STUCK_STEPS` judged steps all left the page as it was.
  * 3. Moving: at least one action ran.
  * 4. Idle.
@@ -42,6 +43,7 @@ export const ENDED_STATES: Record<RunOutcome, AvatarState> = {
   gave_up: "gaveUp",
   budget_exceeded: "gaveUp",
   error: "error",
+  // Moved or not, a stopped run shows no state of the persona's: the race draws it dimmed (#6).
   cancelled: "idle",
 };
 

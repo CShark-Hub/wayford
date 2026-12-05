@@ -84,14 +84,18 @@ const ANALYSED_AT = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
-/** "Left out: 2 older runs, 3 runs on the llm backend." with zero terms dropped; none, nothing. */
+/**
+ * "Left out: 2 older runs, 3 runs on the llm backend, 1 stopped run." with zero terms dropped;
+ * none, nothing. A stopped run (#6) is no result on either backend, so it has its own term.
+ */
 function leftOutLine(report: Report): string | undefined {
-  const { olderRuns, otherBackend, sweepRuns } = report.leftOut;
+  const { olderRuns, otherBackend, sweepRuns, cancelledRuns } = report.leftOut;
   const other = report.backend === "jev" ? "llm" : "jev";
   const terms = [
     olderRuns > 0 ? count(olderRuns, "older run") : undefined,
     otherBackend > 0 ? `${count(otherBackend, "run")} on the ${other} backend` : undefined,
     sweepRuns > 0 ? count(sweepRuns, "sweep run") : undefined,
+    cancelledRuns > 0 ? count(cancelledRuns, "stopped run") : undefined,
   ].filter((term) => term !== undefined);
   return terms.length === 0 ? undefined : `Left out: ${terms.join(", ")}.`;
 }

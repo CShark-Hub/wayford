@@ -59,7 +59,7 @@ import {
   type RouteFactsOf,
   selectRuns,
 } from "./analyst-runs.js";
-import { otherBackends } from "./analyst-text.js";
+import { otherBackends, plural } from "./analyst-text.js";
 import type { AxeLookup } from "./axe.js";
 import type { Db } from "./db/database.js";
 import { saveReport } from "./db/reports.js";
@@ -145,11 +145,13 @@ function answerFor(drafts: readonly Draft[]) {
 }
 
 /**
- * Read, analyse, store. `ok: false` for an unknown task or no runs on the backend, before any
- * model call. The task comes from the database, else from the bundled fixtures, which the seeded
- * runs name; only a task found reaches the ground-truth file's path. With no `backend`, the
- * report reads `defaultBackend`'s, the one the task's runs are on. A failed model call (an
- * `LlmError`) propagates and nothing is stored.
+ * Read, analyse, store. `ok: false`, before any model call, for an unknown task, or for a task with
+ * no run on the backend to read, as when every run of a race was stopped: that error names the
+ * other backend's count, and the stopped runs left out when there are any. The task comes from the
+ * database, else from the bundled fixtures, which the seeded runs name; only a task found reaches
+ * the ground-truth file's path. With no `backend`, the report reads `defaultBackend`'s, the one the
+ * task's runs are on, its stopped runs counted only when every run was stopped. A failed model call
+ * (an `LlmError`) propagates and nothing is stored.
  */
 export async function analyseAndStore(
   deps: AnalystDeps,
@@ -158,15 +160,18 @@ export async function analyseAndStore(
 ): Promise<Analysis> {
   const task = await loadTaskOrFixture(deps.db, taskId);
   if (task === undefined) return { ok: false, error: `no task ${taskId}` };
-  // Sweep runs included: `selectRuns` leaves them out and counts them for the report.
+  // Sweep and stopped runs included: `selectRuns` leaves them out and counts them for the report.
   const runs = await listRuns(deps.db, { taskId: task.id, sweeps: "include" });
   const backend = requested ?? defaultBackend(runs, deps.jevModel);
   const { chosen, leftOut } = selectRuns(runs, backend, deps.jevModel);
   if (chosen.length === 0) {
     const count = leftOut.otherBackend === 0 ? "none" : String(leftOut.otherBackend);
+    // Named, so a race whose runs were all stopped is not refused as if it had never run.
+    const stopped =
+      leftOut.cancelledRuns > 0 ? `; ${plural(leftOut.cancelledRuns, "stopped run")} left out` : "";
     return {
       ok: false,
-      error: `no runs of ${task.id} on ${backend}; ${count} on ${otherBackends(backend)}`,
+      error: `no runs of ${task.id} on ${backend}; ${count} on ${otherBackends(backend)}${stopped}`,
     };
   }
   const groundTruth = await readGroundTruth(deps.groundTruthDir, task.id);

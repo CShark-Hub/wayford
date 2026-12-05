@@ -81,6 +81,7 @@ describe("backendOf", () => {
 describe("defaultBackend", () => {
   const llm = run(vera, 1, { id: "run_llm", modelId: FAKE_LLM_MODEL });
   const jev = run(vera, 2, { id: "run_jev", modelId: FAKE_JEV_MODEL });
+  const sweep = run(vera, 3, { id: "run_jev-sweep", modelId: FAKE_JEV_MODEL, sweep: SWEEP });
 
   test("the one backend every run is on", () => {
     expect(defaultBackend([llm], FAKE_JEV_MODEL)).toBe("llm");
@@ -93,8 +94,25 @@ describe("defaultBackend", () => {
   });
 
   test("a sweep run does not count: the report leaves it out", () => {
-    const sweep = run(vera, 3, { id: "run_jev-sweep", modelId: FAKE_JEV_MODEL, sweep: SWEEP });
     expect(defaultBackend([llm, sweep], FAKE_JEV_MODEL)).toBe("llm");
+  });
+
+  test("reads the results' backend, and with every run stopped the backend they ran on", () => {
+    const stopped = (id: string, seed: number, modelId: string) =>
+      run(kai, seed, { id, modelId, outcome: "cancelled" });
+    const jevStopped = stopped("run_jev-stopped", 1, FAKE_JEV_MODEL);
+    // A task whose only Jev runs were stopped reads its LLM runs, the only ones a report can read.
+    expect(defaultBackend([jevStopped, llm], FAKE_JEV_MODEL)).toBe("llm");
+    // An LLM race whose runs were all stopped: the LLM, so the refusal names the backend it ran on.
+    const race = [
+      stopped("run_llm-stopped-1", 1, FAKE_LLM_MODEL),
+      stopped("run_llm-stopped-2", 2, FAKE_LLM_MODEL),
+    ];
+    expect(defaultBackend(race, FAKE_JEV_MODEL)).toBe("llm");
+    // With no result, a sweep run still does not count.
+    expect(defaultBackend([...race, sweep], FAKE_JEV_MODEL)).toBe("llm");
+    // Stopped on both backends, as runs on both are: Jev.
+    expect(defaultBackend([...race, jevStopped], FAKE_JEV_MODEL)).toBe("jev");
   });
 });
 
@@ -125,20 +143,43 @@ describe("selectRuns", () => {
       olderRuns: 2,
       otherBackend: 1,
       sweepRuns: 2,
+      cancelledRuns: 0,
     });
   });
 
   test("on the other backend the same runs count the other way round", () => {
     const { chosen, leftOut } = selectRuns(runs, "jev", FAKE_JEV_MODEL);
     expect(ids(chosen)).toEqual(["run_vera-1-jev"]);
-    expect(leftOut).toEqual({ olderRuns: 0, otherBackend: 5, sweepRuns: 2 });
+    expect(leftOut).toEqual({ olderRuns: 0, otherBackend: 5, sweepRuns: 2, cancelledRuns: 0 });
   });
 
   test("no runs, nothing chosen and nothing left out", () => {
     expect(selectRuns([], "jev", FAKE_JEV_MODEL)).toEqual({
       chosen: [],
-      leftOut: { olderRuns: 0, otherBackend: 0, sweepRuns: 0 },
+      leftOut: { olderRuns: 0, otherBackend: 0, sweepRuns: 0, cancelledRuns: 0 },
     });
+  });
+
+  test("a stopped run is left out and counted on either backend, and the latest result of its persona and seed is read in its stead", () => {
+    // Newest first. Vera's seed 1 was stopped after its result, and once before it; Kai's Jev seed
+    // 1 was stopped after its result; Ada's seed 2 has no result at all.
+    const withStopped = [
+      run(vera, 1, { id: "run_vera-1-stopped", outcome: "cancelled" }),
+      run(vera, 1, { id: "run_vera-1-result" }),
+      run(kai, 1, { id: "run_kai-1-jev-stopped", modelId: FAKE_JEV_MODEL, outcome: "cancelled" }),
+      run(vera, 1, { id: "run_vera-1-older-stopped", outcome: "cancelled" }),
+      run(kai, 1, { id: "run_kai-1-jev", modelId: FAKE_JEV_MODEL }),
+      run(ada, 2, { id: "run_ada-2-stopped", outcome: "cancelled" }),
+    ];
+    // All four stopped runs count as stopped on both backends: never as runs on the other backend,
+    // which counts only results, nor as older runs, though one is older than Vera's result.
+    const leftOut = { olderRuns: 0, otherBackend: 1, sweepRuns: 0, cancelledRuns: 4 };
+    const onLlm = selectRuns(withStopped, "llm", FAKE_JEV_MODEL);
+    expect(ids(onLlm.chosen)).toEqual(["run_vera-1-result"]);
+    expect(onLlm.leftOut).toEqual(leftOut);
+    const onJev = selectRuns(withStopped, "jev", FAKE_JEV_MODEL);
+    expect(ids(onJev.chosen)).toEqual(["run_kai-1-jev"]);
+    expect(onJev.leftOut).toEqual(leftOut);
   });
 });
 

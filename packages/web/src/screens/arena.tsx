@@ -14,12 +14,12 @@
  * the stored goals; choosing another goal does not write the URL.
  *
  * A race io still runs is followed live, one stream per run (`arena/race.ts`): io streams a run's
- * events from its first, so a race reopened midway shows its lanes as they stand. While a run of it
- * waits for a slot, it can be stopped (#6, `arena/stop-race.tsx`): io drops the runs still waiting,
- * and the runs under way finish. A finished race is drawn from its runs' stored records, which
- * outlive io's process, as its streams do not, and each run its stop dropped, which io never
- * stores, from the race's record of the stop. Once over, either leads on to a report
- * (`arena/report-task.ts`).
+ * events from its first, so a race reopened midway shows its lanes as they stand. While it runs, it
+ * can be stopped (#6, `arena/stop-race.tsx`): io drops the runs still waiting for a slot, and ends
+ * each run under way after its current step, stored with the steps it took. A finished race is
+ * drawn from its runs' stored records, which outlive io's process, as its streams do not, and each
+ * run its stop dropped, which io never stores, from the race's record of the stop. Once over,
+ * either leads on to a report (`arena/report-task.ts`).
  *
  * This file holds the state and starts the calls to io; the rest is pure or plain. The start panel's
  * rules live in `arena/panel-state.ts`, its calls to io in `arena/panel-calls.ts` and its view in
@@ -272,8 +272,9 @@ function headerOf(race: Race) {
 
 /**
  * `POST /races/:id/cancel` for `race` (#6), held by the screen, since its views hold no call to io.
- * Nothing is refetched once io answers: a live race's dropped runs end through their streams, and
- * `TooManyToFollow` says what io answered.
+ * Nothing is refetched once io answers: a live race's stopped runs end through their streams, the
+ * dropped ones at once and those under way after their current step, and `TooManyToFollow` says
+ * what io answered.
  */
 function useStop(race: Race) {
   return useMutation({ mutationFn: () => cancelRace(race.id) });
@@ -281,10 +282,12 @@ function useStop(race: Race) {
 
 /**
  * A race io still runs, followed live: its streams open on mount and close on unmount. It offers a
- * stop while a run io listed as waiting for a slot has brought nothing since, so is still waiting.
- * The stop is pending from the request on, and stays so once io has confirmed it, until the
- * streams bring the dropped runs' ends and nothing waits: the trigger never reads "Stop race" again
- * before it goes. A request that fails ends it, under the fault line.
+ * stop while the race is not over, so while a run is under way or still waiting for a slot. The
+ * stop is pending from the request on, and stays so once io has confirmed it, until the streams
+ * bring every run's end and the race is over: the trigger never reads "Stop race" again before it
+ * goes. A race opened again after its stop, whose record names it, is pending from the record
+ * while its stopped runs finish their step: a second stop would stop nothing. A request that fails
+ * ends it, under the fault line.
  */
 function LiveRace({ race, onNewRace }: { race: Race; onNewRace: () => void }) {
   const [snapshot, setSnapshot] = useState(EMPTY_SNAPSHOT);
@@ -302,7 +305,7 @@ function LiveRace({ race, onNewRace }: { race: Race; onNewRace: () => void }) {
       stop={{
         waiting: stillWaiting(race.waiting, snapshot).length,
         running: underWay(race.runs, race.waiting, snapshot).length,
-        pending: stop.isPending || stop.isSuccess,
+        pending: stop.isPending || stop.isSuccess || race.cancelled !== undefined,
         error: stop.error?.message,
         onConfirm: () => stop.mutate(),
       }}
@@ -312,10 +315,11 @@ function LiveRace({ race, onNewRace }: { race: Race; onNewRace: () => void }) {
 
 /**
  * A finished race, drawn from its runs' stored records: a run io holds no record of is drawn as
- * `UNSTORED_LANE`. A run the race's stop record names never started, so io never will hold one: it
- * is drawn as `STOPPED_LANE`, and io is not asked for it, which would only bring a 404. While a
- * record loads, the lanes wait as skeletons; a record io fails to send is a fault, with "Try
- * again".
+ * `UNSTORED_LANE`. A run its stop ended under way is stored, `cancelled` with the steps it took,
+ * so it is drawn from its record as any run. A run the race's stop record names never started, so
+ * io never will hold one: it is drawn as `STOPPED_LANE`, and io is not asked for it, which would
+ * only bring a 404. While a record loads, the lanes wait as skeletons; a record io fails to send is
+ * a fault, with "Try again".
  */
 function StoredRace({ race, onNewRace }: { race: Race; onNewRace: () => void }) {
   const dropped = new Set(race.cancelled?.dequeued);
@@ -410,10 +414,11 @@ function NoRace({ raceId, children }: { raceId: string; children: ReactNode }) {
  *
  * With no stream, the screen knows only what io said when it asked, and what io answers to a stop
  * (#6). Beside New race: the stop the race's record names, or the one io just answered, in a status
- * line, so a screen reader hears the answer; else, while io listed a run as waiting for a slot,
- * "Stop race", its confirmation without counts. Once the stop is confirmed, focus moves to New
- * race: Stop race cannot take it while it reads "Stopping…", and gives way to the status line once
- * io confirms. A stop io did not confirm adds a fault line.
+ * line, so a screen reader hears the answer; else "Stop race", its confirmation without counts. It
+ * is drawn only for a race io said was running, so there is a run to stop, under way or waiting,
+ * and a race that finished meanwhile answers that nothing was left to stop. Once the stop is
+ * confirmed, focus moves to New race: Stop race cannot take it while it reads "Stopping…", and
+ * gives way to the status line once io confirms. A stop io did not confirm adds a fault line.
  */
 function TooManyToFollow({ race, onNewRace }: { race: Race; onNewRace: () => void }) {
   const stop = useStop(race);
@@ -423,7 +428,7 @@ function TooManyToFollow({ race, onNewRace }: { race: Race; onNewRace: () => voi
     race.cancelled !== undefined
       ? stopRecordLine(race.cancelled.dequeued.length)
       : stop.data !== undefined
-        ? stopAnswerLine(stop.data.dequeued)
+        ? stopAnswerLine(stop.data)
         : undefined;
   return (
     <section
@@ -444,13 +449,13 @@ function TooManyToFollow({ race, onNewRace }: { race: Race; onNewRace: () => voi
           <p role="status" className="max-w-170 body text-pretty text-ink-2">
             {told}
           </p>
-        ) : race.waiting.length > 0 ? (
+        ) : (
           <StopRace
             pending={stop.isPending}
             onConfirm={() => stop.mutate()}
             returnFocusTo={newRace}
           />
-        ) : null}
+        )}
       </div>
       {stop.error === null ? null : (
         <p role="alert" className="max-w-170 whitespace-pre-line body text-fault">

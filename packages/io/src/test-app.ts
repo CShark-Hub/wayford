@@ -391,6 +391,11 @@ const SCROLL_DOWN: Action = { type: "scroll", direction: "down" };
  * Its files go under `<runsDir>/<runId>/`, named `<label>-seed<seed>-<runId>…` as
  * `run-context.ts` names a real run's, each holding its own name as its bytes so a test can tell
  * them apart.
+ *
+ * It reads its `signal`, the runner's stop (#6), once: after the gate, and after a crash `throws`
+ * asks for. Aborted by then, the run ends `runFinished` `cancelled`, as `runActor` ends at the top
+ * of the step after the one under way: the step it emitted is kept, with its cost, and it writes and
+ * names its video and trace as at any end. With no stop, it runs as `script` says.
  */
 export function fakeRun(script: (options: RunOptions) => FakeScript = () => ({})): FakeRun {
   const calls: RunOptions[] = [];
@@ -461,6 +466,7 @@ export function fakeRun(script: (options: RunOptions) => FakeScript = () => ({})
     }
     await plan.gate;
     if (plan.throws === "afterStart") throw crash();
+    const ending: FakeScript["end"] = options.signal?.aborted ? { outcome: "cancelled" } : plan.end;
 
     const videoPath = plan.videoPath === undefined ? await write(`${stem}.webm`) : plan.videoPath;
     const tracePath = await write(`${stem}.trace.zip`);
@@ -474,9 +480,9 @@ export function fakeRun(script: (options: RunOptions) => FakeScript = () => ({})
       tracePath,
     };
     emit(
-      plan.end !== undefined && "failed" in plan.end
-        ? { type: "runFailed", error: plan.end.failed, ...end }
-        : { type: "runFinished", outcome: plan.end?.outcome ?? "success", ...end },
+      ending !== undefined && "failed" in ending
+        ? { type: "runFailed", error: ending.failed, ...end }
+        : { type: "runFinished", outcome: ending?.outcome ?? "success", ...end },
     );
     return runResultFromEvents(events);
   };

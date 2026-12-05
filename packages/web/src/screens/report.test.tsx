@@ -777,7 +777,7 @@ describe("the footer", () => {
 
   test("the runs left out, zero terms dropped, then the closures with their lead-in", async () => {
     expect(footerLines(await render("/report/task_past-order", HARD)).slice(1)).toEqual([
-      "Left out: 2 older runs, 3 runs on the llm backend.",
+      "Left out: 2 older runs, 3 runs on the llm backend, 1 stopped run.",
       "Closed with no evidence step:",
       "Vera · route B · /account · button “More options” · P4 · 3 seeds",
       "Vera · route C · /settings · link “Your data” · P4 · 3 seeds",
@@ -787,11 +787,12 @@ describe("the footer", () => {
   test("on a report of the llm backend, the runs left out are on jev", async () => {
     const report = Report.parse({ ...HARD, backend: "llm" });
     expect(footerLines(await render("/report/task_past-order", report))[1]).toBe(
-      "Left out: 2 older runs, 3 runs on the jev backend.",
+      "Left out: 2 older runs, 3 runs on the jev backend, 1 stopped run.",
     );
   });
 
   test("with nothing left out and no closure, the time alone", async () => {
+    // The easy report has no stopped-run count, as one stored before #6 has none, which reads as 0.
     expect(footerLines(await render("/report/task_next-parcel", EASY))).toEqual([
       "Analysed 5 Oct 2026, 14:22 UTC by openai/gpt-6-luna.",
     ]);

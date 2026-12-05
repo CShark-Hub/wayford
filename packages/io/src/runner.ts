@@ -13,10 +13,10 @@
  * back until the save has been tried, so a client that sees a stream end finds the run in
  * `GET /runs`, unless the save failed, which is logged.
  *
- * A run still waiting for a slot can be dropped (`cancel`, #6,
- * `docs/specs/2026-11-08-6-stop-race.md`): it never starts, its stream ends at once with one
- * `runFinished` `cancelled`, and nothing is stored, so it is never in `GET /runs`. A run that holds
- * a slot runs to its end.
+ * A stop (`cancel`, #6, `docs/specs/2026-11-08-6-stop-race.md` and
+ * `docs/specs/2026-12-05-6-stop-running-runs.md`) drops each run still waiting for a slot, which
+ * never starts and is never stored, so it is never in `GET /runs`. Each run that holds a slot it
+ * tells to stop through the signal `run` is handed, and that run is stored as any run.
  *
  * Every run of a set runs on one step cap, read from its task's ground truth when the set starts
  * (core's `stepCapOf`, issue #196), and every set of a sweep on the cap its first set read. The
@@ -60,7 +60,7 @@ import { saveRun } from "./db/runs.js";
 
 /**
  * `runActor`'s interface without the browser, which belongs to whoever builds the function
- * (`chromium.ts`).
+ * (`chromium.ts`). The runner hands every run a `signal`, its stop (#6).
  */
 export type RunFn = (options: Omit<RunActorOptions, "browser">) => Promise<RunResult>;
 
@@ -142,12 +142,15 @@ export interface Runner {
   /** Whether `id` is a run of this process still waiting for a slot. */
   waiting(id: string): boolean;
   /**
-   * Drops each of `ids` still waiting for a slot (#6): it never starts, its stream ends with one
-   * `runFinished` `cancelled`, and nothing is stored. Returns the ids dropped, in queue order. A
-   * run that holds a slot, has ended or is unknown is left as it is. Synchronous, so no run can
-   * take a slot between the check and the drop.
+   * Stops each of `ids` (#6). A run still waiting for a slot is dropped: it never starts, its stream
+   * ends with one `runFinished` `cancelled`, and nothing is stored. A run under way is told to stop:
+   * its signal is aborted, so it ends at the top of its next step, `cancelled` unless that step
+   * ended it first, and is stored as any run. A run already told to stop, one that has ended, or
+   * one in close-out is left as it is, as is an id this runner never started. Returns the runs
+   * dropped, in queue order, and the runs told to stop, in the order of `ids`. Synchronous, so no
+   * run can take a slot or start between the check and the stop.
    */
-  cancel(ids: readonly string[]): RunId[];
+  cancel(ids: readonly string[]): { dequeued: RunId[]; stopped: RunId[] };
 }
 
 /**
@@ -198,6 +201,10 @@ export function createRunner(options: RunnerOptions): Runner {
   // so a reader gets no way to publish.
   const lives = new Map<string, LiveWriter>();
   const slots = slotQueue(MAX_CONCURRENT_RUNS);
+  // Each run's stop (#6), by run id. Made as `start` queues the run, so a run handed a slot whose
+  // job has not yet resumed can be stopped too. Deleted as the run leaves its slot, or as `cancel`
+  // drops it, so a run that has ended is never told to stop and a dropped run is not stopped too.
+  const stops = new Map<string, AbortController>();
   // The sets' step-cap reads, one after another in start order, so runs call `run` in the order
   // they took their slots however long each read takes. A read that rejects fails its own set
   // only, so the chain goes on past it.
@@ -226,6 +233,7 @@ export function createRunner(options: RunnerOptions): Runner {
     stepCap: Promise<number | undefined>,
     slot: Promise<boolean>,
     live: LiveWriter,
+    signal: AbortSignal,
   ): Promise<void> {
     const log = logger.child({ runId });
     let held: Terminal | undefined;
@@ -245,11 +253,12 @@ export function createRunner(options: RunnerOptions): Runner {
         // default stands.
         const maxSteps = await stepCap;
         const capped = maxSteps === undefined ? {} : { maxSteps };
-        await run({ ...inputs, ...capped, runsDir, logger, runId, onEvent });
+        await run({ ...inputs, ...capped, runsDir, logger, runId, onEvent, signal });
         settled = { ok: true };
       } catch (error) {
         settled = { ok: false, error };
       }
+      stops.delete(runId);
       slots.free();
       await closeOut({ db, log, runId, live, held, settled });
     } catch (error) {
@@ -292,9 +301,11 @@ export function createRunner(options: RunnerOptions): Runner {
           const id = newId("run");
           const live = liveRun();
           lives.set(id, live);
+          const stop = new AbortController();
+          stops.set(id, stop);
           // The slot is asked for now, in call order, so the queue is FIFO across `start` calls.
           const inputs = { task, profile, seed, backend, ...inSweep, ...site };
-          void job(id, inputs, stepCap, slots.take(id), live);
+          void job(id, inputs, stepCap, slots.take(id), live, stop.signal);
           started.push({ id, profileId: profile.id, seed });
         }
       }
@@ -303,10 +314,11 @@ export function createRunner(options: RunnerOptions): Runner {
     live: (id) => lives.get(id),
     waiting: (id) => slots.has(id),
     cancel(ids) {
-      const dropped = slots.drop(ids);
+      const dequeued = slots.drop(ids);
       // One moment for the whole drop: a timestamp, never a decision.
       const timestamp = new Date().toISOString();
-      for (const runId of dropped) {
+      for (const runId of dequeued) {
+        stops.delete(runId);
         // Ended here, so the run reads as ended once `cancel` returns, and not through `closeOut`,
         // which would log an error and end it `runFailed`: a stop is no fault. `ownFailure`'s
         // values for a run that never started: step 0, no duration, no cost.
@@ -322,7 +334,14 @@ export function createRunner(options: RunnerOptions): Runner {
           }),
         );
       }
-      return dropped;
+      const stopped: RunId[] = [];
+      for (const runId of ids) {
+        const stop = stops.get(runId);
+        if (stop === undefined || stop.signal.aborted) continue;
+        stop.abort();
+        stopped.push(runId);
+      }
+      return { dequeued, stopped };
     },
   };
 }
