@@ -4,14 +4,16 @@
  * report per task is the one kept; history is out of scope.
  *
  * `POST /:taskId`, with the body `{ backend? }`. When it names none, the backend is the one the
- * task's runs are on, so a race on the LLM gets its report, and `jev`, which `seed:demo` runs on,
- * when they are on both or there is none (`defaultBackend`):
+ * task's runs are on, its stopped runs counted only when every run was stopped, so a race on the
+ * LLM gets its report, and `jev`, which `seed:demo` runs on, when they are on both or there is none
+ * (`defaultBackend`):
  * - 201 `Report`: the report over the latest run per persona and seed on `backend`, stored in place
  *   of the task's report before it.
  * - 400 `{ error }`: `:taskId` is not a `TaskId`, or the body is not `{ backend? }`. No model is
  *   asked.
- * - 404 `{ error }`: no such task, or no run of it on `backend`; the error names the other
- *   backend's count. No model is asked.
+ * - 404 `{ error }`: no such task, or no run of it on `backend` to read, as when every run of the
+ *   task on `backend` was stopped (#6), since a report never reads a stopped run; the error names
+ *   the other backend's count, and the stopped runs left out when there are any. No model is asked.
  * - 415 `{ error }`, from `createApp`: the body is not `application/json`, or 413 for one over
  *   `MAX_BODY_BYTES`. No model is asked.
  * - 502 `{ error }`: the Analyst call failed. Nothing is stored.

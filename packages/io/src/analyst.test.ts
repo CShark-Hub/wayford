@@ -6,6 +6,7 @@ import { type FakeLlm, fakeLlm } from "@wayford/agent/fake";
 import {
   type Cost,
   decisionState,
+  type FinishedOutcome,
   type FullObservation,
   GroundTruth,
   type Profile,
@@ -90,6 +91,7 @@ function run(
   options: {
     modelId?: string;
     sweep?: RunSweep;
+    outcome?: FinishedOutcome;
     cost?: Cost;
     task?: Task;
     steps?: FullObservation[];
@@ -177,7 +179,12 @@ describe("analyseAndStore: the call", () => {
     for (const id of [RUN_SET.older, RUN_SET.jev, RUN_SET.sweep]) {
       expect(message).not.toContain(id);
     }
-    expect(report.leftOut).toEqual({ olderRuns: 1, otherBackend: 1, sweepRuns: 1 });
+    expect(report.leftOut).toEqual({
+      olderRuns: 1,
+      otherBackend: 1,
+      sweepRuns: 1,
+      cancelledRuns: 0,
+    });
     expect(report.runCount).toBe(2);
     expect(report.personas.map((p) => p.profileId)).toEqual(["prof_ada", "prof_vera"]);
   });
@@ -693,6 +700,25 @@ describe("analyseAndStore: nothing to analyse", () => {
       error: `no runs of ${TASK} on jev; 2 on llm`,
     });
     expect(fake.calls).toHaveLength(0);
+  });
+
+  test("with every run of an LLM race stopped, the Analyst refuses before any model call", async () => {
+    const s = await store();
+    const fake = fakeLlm({ analyst: [NOTHING] });
+    // A race of three on the LLM, each run stopped under way and stored with the steps it took.
+    await saveAll(s, [
+      run(ada, 1, "run_ada-1-stopped", { outcome: "cancelled" }),
+      run(kai, 1, "run_kai-1-stopped", { outcome: "cancelled" }),
+      run(vera, 1, "run_vera-1-stopped", { outcome: "cancelled" }),
+    ]);
+
+    // "Analyse this race" names no backend: the default is the LLM, which the stopped runs ran on.
+    expect(await analyseAndStore(depsOf(s, fake), TASK, undefined)).toEqual({
+      ok: false,
+      error: `no runs of ${TASK} on llm; none on jev; 3 stopped runs left out`,
+    });
+    expect(fake.calls).toHaveLength(0);
+    expect(await loadReport(s.db, TASK)).toBeUndefined();
   });
 
   test("a task stored in the database is read from there", async () => {

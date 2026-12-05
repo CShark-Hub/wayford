@@ -208,13 +208,19 @@ function basisOf(finding: Finding): string {
   return soft ? `${entries}; soft` : entries;
 }
 
+/**
+ * The runs the report left out, by reason. Stopped runs (#6) are named only when there are any: a
+ * stop is rare, and a report stored before #6 has no count, which reads as none.
+ */
 function leftOut(report: Report): string {
-  const { olderRuns, otherBackend, sweepRuns } = report.leftOut;
-  return [
+  const { olderRuns, otherBackend, sweepRuns, cancelledRuns = 0 } = report.leftOut;
+  const counts = [
     `Left out: ${plural(olderRuns, "older run")} of a persona and seed already read`,
     `${plural(otherBackend, "run")} on ${otherBackends(report.backend)}`,
-    `${plural(sweepRuns, "sweep run")}.`,
-  ].join(", ");
+    plural(sweepRuns, "sweep run"),
+    ...(cancelledRuns > 0 ? [plural(cancelledRuns, "stopped run")] : []),
+  ];
+  return `${counts.join(", ")}.`;
 }
 
 /** The routes closed with no step to show it: listed by name, never findings (F8 AC2). */

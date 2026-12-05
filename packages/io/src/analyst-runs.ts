@@ -2,12 +2,14 @@
  * Which stored runs a report reads, and the per-persona numbers it gives them
  * (`docs/specs/2026-10-05-s4-04-analyst.md`, "io: choosing the runs").
  *
- * A report reads one run set: per persona and seed, the latest run on one backend that is no
- * sweep run (A22). Everything else stored for the task is left out and counted, so a reader knows
- * it exists. The numbers are code's, never the model's: runs, successes and errors from the runs'
- * outcomes, the route-open seeds from the filter's route table (s1-06), and the median time to
- * success over the runs that got through: on the simulated clock (B3), which the screens and the
- * Analyst read, and on the wall clock, kept as evidence.
+ * A report reads one run set: per persona and seed, the latest run on one backend that is neither a
+ * sweep run (A22) nor stopped. A stopped run (`cancelled`, #6) is no result: a person ended it
+ * before it could end on its own, so a report never reads one, whichever backend it ran on.
+ * Everything else stored for the task is left out and counted, so a reader knows it exists. The
+ * numbers are code's, never the model's: runs, successes and errors from the runs' outcomes, the
+ * route-open seeds from the filter's route table (s1-06), and the median time to success over the
+ * runs that got through: on the simulated clock (B3), which the screens and the Analyst read, and
+ * on the wall clock, kept as evidence.
  *
  * The route facts are only typed here. `@wayford/filter/routes` loads Playwright and Vite, and io's
  * barrel must load neither, so this module imports its types alone and the facts are computed
@@ -59,25 +61,35 @@ export function backendOf(run: RunResult, jevModel: string): ReportBackend {
 }
 
 /**
- * The backend a report reads when its request names none: the one every run of `runs` that is no
- * sweep run is on, so a race on the LLM gets its report. Jev, which `seed:demo` runs on, when the
- * runs are on both backends or there is none.
+ * The backend a report reads when its request names none: the one every run of `runs` that is
+ * neither a sweep run nor stopped is on, so a race on the LLM gets its report, and a task whose only
+ * Jev runs were stopped reads its LLM runs. With no such run, the one every run that is no sweep
+ * run is on, stopped ones included: a race whose runs were all stopped is refused on the backend it
+ * ran on, not on one it never touched. Jev, which `seed:demo` runs on, when the runs are on both
+ * backends or there is none.
  */
 export function defaultBackend(runs: readonly RunResult[], jevModel: string): ReportBackend {
+  const unswept = runs.filter((run) => run.sweep === undefined);
+  const readable = unswept.filter((run) => run.outcome !== "cancelled");
   const backends = new Set(
-    runs.filter((run) => run.sweep === undefined).map((run) => backendOf(run, jevModel)),
+    (readable.length > 0 ? readable : unswept).map((run) => backendOf(run, jevModel)),
   );
   const [only, ...more] = backends;
   return only !== undefined && more.length === 0 ? only : "jev";
 }
 
 /**
- * The latest run per persona and seed on `backend` that is no sweep run, and what was left out.
+ * The latest run per persona and seed on `backend` that is neither a sweep run nor stopped, and
+ * what was left out.
  *
  * `runs` come newest first, as `listRuns` returns them, so the first run met per persona and seed
  * is the latest. Each run left out is counted once, under the first reason that holds, in this
- * order: a sweep run (`sweep` set), a run on the other backend, an older run of a persona and seed
- * already chosen.
+ * order: a sweep run (`sweep` set), a stopped run (`cancelled`), a run on the other backend, an
+ * older run of a persona and seed already chosen. A stopped run is no result on either backend, so
+ * it counts as stopped wherever it ran, and `otherBackend` counts only results the other backend
+ * could read. Checked before the older runs, it never takes its persona and seed's place either:
+ * the latest run of that pair that is a result is read in its stead. `leftOut` always carries
+ * `cancelledRuns`, 0 included.
  *
  * `chosen` is in the order met; `byPersona` gives the order the report lists them in.
  */
@@ -85,13 +97,17 @@ export function selectRuns(
   runs: readonly RunResult[],
   backend: ReportBackend,
   jevModel: string,
-): { chosen: RunResult[]; leftOut: Report["leftOut"] } {
-  const leftOut = { olderRuns: 0, otherBackend: 0, sweepRuns: 0 };
+): { chosen: RunResult[]; leftOut: Report["leftOut"] & { cancelledRuns: number } } {
+  const leftOut = { olderRuns: 0, otherBackend: 0, sweepRuns: 0, cancelledRuns: 0 };
   const seen = new Set<string>();
   const chosen: RunResult[] = [];
   for (const run of runs) {
     if (run.sweep !== undefined) {
       leftOut.sweepRuns += 1;
+      continue;
+    }
+    if (run.outcome === "cancelled") {
+      leftOut.cancelledRuns += 1;
       continue;
     }
     if (backendOf(run, jevModel) !== backend) {
