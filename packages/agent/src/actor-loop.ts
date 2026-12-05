@@ -16,7 +16,10 @@
  * its rolls. The history the Actor reads holds only as many steps as the persona remembers (M1,
  * `history.ts`), and every model call of a run is sent one provider seed (`providerSeedFor`). The
  * persona's budget (B3) ends a run `budget_exceeded` on a simulated clock (`docs/RULES.md` stage 7,
- * "B3 in detail"; `simulated-time.ts`), not on the wall clock, which only stamps the record.
+ * "B3 in detail"; `simulated-time.ts`), not on the wall clock, which only stamps the record. A stop
+ * (#6) ends a run `cancelled`: the caller's signal, read at the top of each step and never off a
+ * clock, before any backend is asked, so the step under way ends whole and Jev stops as the LLM
+ * does.
  *
  * The loop derives all three per-run streams from the seed, here and nowhere else: the behaviour
  * stream, the provider seed, and the decision stream (`decisionDrawFor`), from which a backend that
@@ -132,6 +135,14 @@ export interface RunActorOptions {
    * keeps, and a test can run it at any.
    */
   now?: () => number;
+  /**
+   * A stop (#6): once it is aborted, the run ends `cancelled` at the top of its next step. The step
+   * under way finishes first, its model call, its action and its end checks, and an outcome those
+   * checks reach stands. No call in flight is aborted. It is read only at a step boundary, never
+   * off a clock. Aborted before the run starts, it still lets the run open its context: the run
+   * then ends at the top of step 0 with no step, and keeps its recording as at any end.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -144,8 +155,10 @@ export interface RunActorOptions {
  * the simulated clock (B3). A step's simulated time is added to the run's once its action is
  * planned, and a step whose time takes the run past the budget stays planned and is never
  * performed; a wasted step's is added when it is wasted, and the cap and the budget are checked
- * again at the end of every step, wasted ones included, after the other two checks. Any failure
- * ends it `error`, with the step in progress kept as far as its events went.
+ * again at the end of every step, wasted ones included, after the other two checks. A stop, the
+ * `signal` aborted, ends it `cancelled` at the top of the next step, after every check of the step
+ * under way, so only a run that would go on to another step is stopped (#6). Any failure ends it
+ * `error`, with the step in progress kept as far as its events went.
  *
  * What a caller, s4-03 first, can rely on:
  * - A run that emitted `runStarted` ends with exactly one terminal event, `runFinished` or
@@ -279,6 +292,7 @@ export async function runActor(options: RunActorOptions): Promise<RunResult> {
       jargon: jargon ?? [],
       lenient: params === undefined,
       maxSteps,
+      signal: options.signal,
       draw,
       pace,
       wastedMs: wastedStepMs(pace),
@@ -373,6 +387,8 @@ interface Loop {
   /** Off the target app: `settle` skips failed fonts and endless animations (ADR 0003, D4). */
   lenient: boolean;
   maxSteps: number;
+  /** The caller's stop (#6), read at the top of each step. Undefined when none was given. */
+  signal: AbortSignal | undefined;
   /** The run's behaviour stream, `rng(seed)`. */
   draw: () => number;
   /** The persona's pace on B3's simulated clock: its two knobs, 1 where it sets none. */
@@ -396,7 +412,9 @@ interface Loop {
 
 /**
  * Steps from 0 until one ends the run, and how it ended. Anything thrown ends the run as a
- * failure, in `runActor`.
+ * failure, in `runActor`. A stop is read at the top of each step, before the page is observed,
+ * and nowhere else (#6), so no step is cut short: the record's last step is complete or wasted,
+ * and the end checks of the step before come first.
  */
 async function walk(loop: Loop): Promise<Finish> {
   const { run } = loop;
@@ -406,6 +424,9 @@ async function walk(loop: Loop): Promise<Finish> {
   let simulatedMs = 0;
   let cursor: Point | undefined;
   for (let k = 0; ; k++) {
+    // A stop, here and nowhere else: the step before has ended whole, and an outcome it reached
+    // has already ended the run, so only a run that would go on to this step is stopped.
+    if (loop.signal?.aborted) return stopped(loop, k, simulatedMs);
     // B4 reads the target's size and the controls around it off the step's evidence, `full`;
     // the model is shown `shown` alone.
     const full = await observe(loop, k);
@@ -483,6 +504,16 @@ function ranOut(loop: Loop, k: number, limit: RunLimit, simulatedMs: number): Fi
   const elapsedMs = loop.now() - loop.t0;
   loop.logger.info({ step: k, simulatedMs, elapsedMs, limit }, "the run reached its limit");
   return { outcome: "budget_exceeded", limit };
+}
+
+/**
+ * Ends the run `cancelled` at the top of step `k`, which never starts: the caller stopped it (#6).
+ * The log gives both clocks, as `ranOut`'s does.
+ */
+function stopped(loop: Loop, k: number, simulatedMs: number): Finish {
+  const elapsedMs = loop.now() - loop.t0;
+  loop.logger.info({ step: k, simulatedMs, elapsedMs }, "the run was stopped");
+  return { outcome: "cancelled" };
 }
 
 /**
