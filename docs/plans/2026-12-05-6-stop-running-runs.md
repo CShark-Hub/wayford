@@ -1,7 +1,7 @@
 # #6 — Stop a race from the Race screen, slice 2: plan
 
 Task: issue #6, slice 2, the top of L: one contract's refine and two schemas beside it, the Actor loop, io's runner, race and report code, and two screens · Spec: `docs/specs/2026-12-05-6-stop-running-runs.md`
-Status: draft
+Status: approved 2026-12-05 (auto)
 
 | # | Step | Files | Serves box | Test first | Done when | Parallel with |
 |---|---|---|---|---|---|---|
