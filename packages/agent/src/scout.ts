@@ -157,13 +157,22 @@ export async function scout(options: ScoutOptions): Promise<GroundTruth> {
 /**
  * The path of a successful run: every action that ran, with the page it ran on and the key of the
  * element it named, and the page the last one landed on. A wasted step ran nothing, so it is
- * skipped; a successful run has no incomplete step (`RunResult`).
+ * skipped; a successful run has no incomplete step (`RunResult`). Nor did the step an information
+ * goal ends on run anything (`ShownRunStep`), so it is skipped too, and the page reached is its
+ * `urlBefore`, the page the value was shown on. A shown step is never step 0, so the path still
+ * has a step, as `ScoutPath` requires.
+ *
+ * Exported so a test can check it on a stored run.
  */
-function pathOf(result: RunResult): ScoutPath {
+export function pathOf(result: RunResult): ScoutPath {
   const steps: PathStep[] = [];
   let reachedUrl = "";
   for (const step of result.steps) {
     if ("wasted" in step || "incomplete" in step) continue;
+    if ("infoShown" in step) {
+      reachedUrl = step.urlBefore;
+      continue;
+    }
     const action = step.performedAction;
     let key: string | undefined;
     if ("ref" in action) {

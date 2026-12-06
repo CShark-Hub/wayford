@@ -225,7 +225,8 @@ async function walkJev(scripted: {
 /** The steps that planned an action, in order. */
 function plannedOf(result: RunResult): PlannedStep[] {
   return result.steps.filter(
-    (step): step is PlannedStep => !("wasted" in step) && step.proposedAction !== undefined,
+    (step): step is PlannedStep =>
+      !("wasted" in step) && !("infoShown" in step) && step.proposedAction !== undefined,
   );
 }
 
@@ -239,7 +240,9 @@ function decisionOf(step: PlannedStep): DecisionRecord {
 
 /** Every step's proposed action: `undefined` for a step that planned none. */
 function proposedOf(result: RunResult) {
-  return result.steps.map((step) => ("wasted" in step ? undefined : step.proposedAction));
+  return result.steps.map((step) =>
+    "wasted" in step || "infoShown" in step ? undefined : step.proposedAction,
+  );
 }
 
 // ---------------------------------------------------------------------------
