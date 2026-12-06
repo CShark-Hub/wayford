@@ -61,9 +61,11 @@ interface Visited {
  * page stood on first; the rest are logged in one warning and give no finding.
  *
  * A page is its step's `urlBefore`, never its `urlAfter`, so the goal page of a successful run is
- * never asked: the run ends once the action that reached it lands, and no step stands on it. Only a
- * step that stood on a page shows that page in its screenshot and observation, so only such a step
- * is evidence for it (s4-06 spec, decision log, "The goal page").
+ * never asked: the run ends once the action that reached it lands, and no step stands on it. The
+ * exception is a success on an information goal (#7): it ends on a shown step, which stands on the
+ * page that showed the value, so that page is asked as any page a step stood on. Only a step that
+ * stood on a page shows that page in its screenshot and observation, so only such a step is
+ * evidence for it (s4-06 spec, decision log, "The goal page").
  *
  * Pages are asked one at a time. A `WayfordError` is logged as a warning naming the URL and its
  * code, and that page gives no finding, so the report is still built. Any other error is a bug,

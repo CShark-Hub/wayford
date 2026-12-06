@@ -12,13 +12,17 @@
  * evidence. When the Actor read that name masked or renamed, the line gives both, the real one
  * first, so a hypothesis can say what the agent was shown without the case explaining why. When
  * the behaviour dice changed the planned action, the line says so, so a double click the dice made
- * is not read as the agent's choice.
+ * is not read as the agent's choice. The step an information goal ended on (#7) ran no action, and
+ * its line says so: the goal's information was shown, in the element it names by ref and role,
+ * then by name as an action names its target.
  *
  * On a goal with no route table, code writes no closure findings (ADR 0003 D3), so a run that did
  * not get through ends with cut lines instead (`s4-11`): each element a run that got through, or
  * Scout, used on a page this run stood on, which a perception or attention rule kept from this
  * run's agent there, with the steps and the rule's clause. Without them the case shows an agent
- * that never clicked a link it was never given, and the model reads that as wayfinding.
+ * that never clicked a link it was never given, and the model reads that as wayfinding. On an
+ * information goal, the element a run that got through was shown the goal's information in counts
+ * as used, so a run whose agent was kept from it on that page gets a cut line for it.
  *
  * Left out on purpose: Jev's options, probabilities and confidence (ADR 0001, decision 6). A Jev
  * run has no narration, and its header says so. The personas' descriptions are left out too: the
@@ -141,12 +145,17 @@ function stepLine(step: RunStep): string {
 /** The action that ran, or why none did. */
 function happened(step: RunStep): string {
   if ("wasted" in step) return "no action: every answer named an element not on the page";
-  const { performedAction, proposedAction } = step;
-  if (performedAction === undefined) return "no action: the run stopped here";
   const page: Page = {
     full: step.fullObservation,
     read: toActorObservation(step.fullObservation),
   };
+  // The step an information goal ended on (#7): the page the action before it left showed the
+  // value, so the run ended there and no model was asked.
+  if ("infoShown" in step) {
+    return `no action: the goal's information was shown in ${infoShownText(step.infoShown, page)}`;
+  }
+  const { performedAction, proposedAction } = step;
+  if (performedAction === undefined) return "no action: the run stopped here";
   const performed = actionText(performedAction, page);
   // `RunStep` allows a changed action only beside a fired roll, which names the rule that did it.
   const fired = (step.dice ?? []).filter((roll) => roll.fired).map((roll) => roll.rule);
@@ -197,6 +206,17 @@ function elementText(ref: string, { full, read }: Page): string {
     : `${quote(element.name)} (read as ${quote(readAs)})`;
 }
 
+/**
+ * The element a shown step was shown the goal's information in (#7): the ref the step names, the
+ * role the evidence gives it, then its name as `elementText` gives an action's target, as in
+ * `e7 listitem "1 parcel in transit, expected Friday between 10:00 and 14:00."`. A renamed one
+ * reads both names, the real one first. A ref the evidence lacks is given as the ref.
+ */
+function infoShownText(ref: string, page: Page): string {
+  const role = page.full.elements.find((e) => e.ref === ref)?.role;
+  return role === undefined ? `[${ref}]` : `${ref} ${role} ${elementText(ref, page)}`;
+}
+
 /** A page as the cut lines key it: origin and path, so a query string never splits one page. */
 function pageOf(url: string): string {
   const { origin, pathname } = new URL(url);
@@ -205,8 +225,9 @@ function pageOf(url: string): string {
 
 /**
  * The element keys used on the way to the goal, by page: every element a run that got through
- * acted on, looked up by ref in that step's own evidence, and every element Scout's path names.
- * Keys, not names: the key is what perception hashes its decision on.
+ * acted on, or was shown the goal's information in (#7), looked up by ref in that step's own
+ * evidence, and every element Scout's path names. Keys, not names: the key is what perception
+ * hashes its decision on.
  */
 function usedElements(
   runs: readonly RunResult[],
@@ -220,10 +241,9 @@ function usedElements(
   for (const run of runs) {
     if (run.outcome !== "success") continue;
     for (const step of run.steps) {
-      if ("wasted" in step) continue;
-      const action = step.performedAction;
-      if (action === undefined || !("ref" in action)) continue;
-      const element = step.fullObservation.elements.find((e) => e.ref === action.ref);
+      const ref = usedRef(step);
+      if (ref === undefined) continue;
+      const element = step.fullObservation.elements.find((e) => e.ref === ref);
       if (element !== undefined) add(step.urlBefore, element.key);
     }
   }
@@ -231,6 +251,18 @@ function usedElements(
     if (step.key !== undefined) add(step.url, step.key);
   }
   return used;
+}
+
+/**
+ * The ref a step used: the element its action named, or the one a shown step was shown the goal's
+ * information in (#7). None on a wasted step, a step whose action names no element, or one that
+ * planned none.
+ */
+function usedRef(step: RunStep): string | undefined {
+  if ("wasted" in step) return undefined;
+  if ("infoShown" in step) return step.infoShown;
+  const action = step.performedAction;
+  return action !== undefined && "ref" in action ? action.ref : undefined;
 }
 
 /** One used element cut by one clause in a run, over the steps it was cut at. */

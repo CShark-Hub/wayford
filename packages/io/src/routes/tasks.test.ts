@@ -59,6 +59,26 @@ describe("POST /tasks", () => {
     expect(await loadTask(t.db, task.id)).toStrictEqual(task);
   });
 
+  test("POST /tasks stores an infoShown condition unchanged", async () => {
+    // An information goal's condition is the caller's (#7): the Extractor writes the goal alone.
+    const shown = { type: "infoShown", expected: "Friday between 10:00 and 14:00" };
+    const answer = {
+      goal: "you want to know when your parcel will arrive",
+      strippedPaths: ["Deliveries"],
+    };
+    const t = await testApp({ llm: fakeLlm({ extractor: [answer] }) });
+    onTestFinished(() => t.close());
+
+    const { status, body } = await postJson(t.app, "/tasks", {
+      story: "open Deliveries to see when my parcel will arrive",
+      startUrl,
+      success: shown,
+    });
+    expect(status).toBe(201);
+    expect(body.task.success).toStrictEqual(shown);
+    expect(await loadTask(t.db, body.task.id)).toStrictEqual(body.task);
+  });
+
   test("a goal the task check still refuses after the repair round is not stored", async () => {
     // "menu" is a path word, in both answers.
     const kept = { goal: "use the menu to find your old orders", strippedPaths: [] };
@@ -100,8 +120,10 @@ describe("GET /tasks", () => {
     const t = await testApp();
     onTestFinished(() => t.close());
     for (const task of [...taskFixtures].reverse()) await saveTask(t.db, task);
-    // The fixtures are in id order already: next-parcel, then past-order.
-    expect(await getJson(t.app, "/tasks")).toStrictEqual({ status: 200, body: taskFixtures });
+    // By id, not in the file's order, which ends on the information goal (#7): next-parcel,
+    // parcel-arrival, then past-order. Ids are unique, so no two compare equal.
+    const byId = taskFixtures.toSorted((a, b) => (a.id < b.id ? -1 : 1));
+    expect(await getJson(t.app, "/tasks")).toStrictEqual({ status: 200, body: byId });
   });
 });
 
