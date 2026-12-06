@@ -488,12 +488,16 @@ describe("Task schema", () => {
 });
 
 describe("fixtures", () => {
-  test("there are two of them and each one validates", () => {
-    expect(taskFixtures).toHaveLength(2);
+  test("there are three of them and each one validates", () => {
+    expect(taskFixtures).toHaveLength(3);
     for (const fixture of taskFixtures) {
       expect(Task.safeParse(fixture).success).toBe(true);
     }
-    expect(taskFixtures.map((t) => t.id)).toEqual(["task_next-parcel", "task_past-order"]);
+    expect(taskFixtures.map((t) => t.id)).toEqual([
+      "task_next-parcel",
+      "task_past-order",
+      "task_parcel-arrival",
+    ]);
   });
 
   test("no fixture goal contains a path word", () => {
@@ -506,16 +510,19 @@ describe("fixtures", () => {
     }
   });
 
-  test("both goals read as a person's intent", () => {
+  test("each goal reads as a person's intent", () => {
     expect(taskFixture("task_next-parcel").goal).toBe(
       "you want to know where your next parcel is going",
     );
     expect(taskFixture("task_past-order").goal).toBe(
       "you want to see what you ordered three months ago",
     );
+    expect(taskFixture("task_parcel-arrival").goal).toBe(
+      "you want to know when your parcel will arrive",
+    );
   });
 
-  test("both match the url contract of tasks/m0-04-task-finding-schemas.md", () => {
+  test("the URL goals match the url contract of tasks/m0-04-task-finding-schemas.md", () => {
     expect(taskFixture("task_next-parcel").success).toEqual({
       type: "urlMatches",
       pattern: "**/account/address",
@@ -526,12 +533,32 @@ describe("fixtures", () => {
     });
   });
 
-  test("each one keeps the story it was extracted from, and it is the messy one", () => {
-    for (const fixture of taskFixtures) {
-      expect(fixture.sourceStory).toBeDefined();
+  test("the information goal asks for the parcel's arrival, and its goal does not hold the value", () => {
+    const task = taskFixture("task_parcel-arrival");
+    expect(task.success).toEqual({ type: "infoShown", expected: "Friday between 10:00 and 14:00" });
+    if (task.success.type !== "infoShown") throw new Error("the information goal is infoShown");
+    // The value is the task's solution, as a route is a URL goal's.
+    expect(holdsValue(task.goal, task.success.expected)).toBe(false);
+    // Two URL goals, then the information goal, appended last so the URL goals keep their places.
+    expect(taskFixtures.map((t) => t.success.type)).toEqual([
+      "urlMatches",
+      "urlMatches",
+      "infoShown",
+    ]);
+  });
+
+  test("each extracted one keeps the story it was extracted from, and it is the messy one", () => {
+    const extracted = taskFixtures.filter((fixture) => fixture.sourceStory !== undefined);
+    expect(extracted.map((t) => t.id)).toEqual(["task_next-parcel", "task_past-order"]);
+    for (const fixture of extracted) {
       expect(pathWordsIn(fixture.sourceStory as string).length).toBeGreaterThan(0);
       expect(fixture.strippedPaths?.length).toBeGreaterThan(0);
     }
+    // An information goal is declared by hand: no Extractor wrote it, so it says nothing was
+    // stripped from a story.
+    const declared = taskFixture("task_parcel-arrival");
+    expect(declared).not.toHaveProperty("sourceStory");
+    expect(declared).not.toHaveProperty("strippedPaths");
   });
 
   test("no fixture carries vocabulary from one industry", () => {

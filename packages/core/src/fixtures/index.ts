@@ -227,7 +227,10 @@ export const cardLinkObservedElement: ObservedElement = ObservedElement.parse({
   shownName: "Job Offers",
 });
 
-/** The two goals of the target app, easy first. See `tasks/m0-06-target-app.md`. */
+/**
+ * The target app's goals: the easy and the hard goal of `tasks/m0-06-target-app.md`, then an
+ * information goal (#7), declared by hand, so with no story it was extracted from.
+ */
 export const taskFixtures: Task[] = readJson("tasks.json", Task.array());
 
 export function taskFixture(id: string): Task {
@@ -277,6 +280,24 @@ export const runResultFixture: RunResult = readJson("run-result.json", RunResult
  * to `runResultFixture`; that equality is the ring-and-dashboard contract.
  */
 export const runEventFixtures: RunEvent[] = readJson("run-events.json", RunEvent.array());
+
+/**
+ * One recorded run of Vera against the information goal (`task_parcel-arrival`, #7), on the fixture
+ * run's seed: two steps, ending in `success`. Step 0 is the fixture run's click on Deliveries, its
+ * narration worded for this goal. Step 1 is the step the run ended on (`ShownRunStep`): the page
+ * that click left, as `observationFixture` shows it, with Quillmere's arrival sentence added as
+ * `e7`, the list item of `measurementFixture` at 17 px and 15.797:1, which Vera's cuts leave
+ * visible. Its perception decisions follow Vera's thresholds, but its order and its three attention
+ * cuts are `observationFixture`'s, illustrative: with `e7` shown they fit a cap of 7, where Vera's
+ * cap of 20 would cut nothing. `e7` holds the goal's value, so the loop ended the run there and
+ * asked no model, and the step names it. No action ran on step 1, so it takes no time on B3's clock
+ * and costs nothing: the run's 4182 ms and its cost are step 0's. The run's screenshot, video and
+ * trace paths name its own id.
+ */
+export const infoRunResultFixture: RunResult = readJson("run-result-info.json", RunResult);
+
+/** The same run as a live stream. `runResultFromEvents(infoRunEventFixtures)` folds to it. */
+export const infoRunEventFixtures: RunEvent[] = readJson("run-events-info.json", RunEvent.array());
 
 /**
  * Jev's decision (`s2-06`) for the `/deliveries` page of `observationFixture` as the Actor saw

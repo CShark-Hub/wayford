@@ -14,5 +14,11 @@
     "success": { "type": "urlMatches", "pattern": "**/deliveries/archive" },
     "sourceStory": "As a customer I want to click through to the archive from the Deliveries tab so that I can look up something I ordered months ago.",
     "strippedPaths": ["Deliveries", "archive"]
+  },
+  {
+    "id": "task_parcel-arrival",
+    "goal": "you want to know when your parcel will arrive",
+    "startUrl": "http://localhost:5174/",
+    "success": { "type": "infoShown", "expected": "Friday between 10:00 and 14:00" }
   }
 ]

@@ -3,10 +3,13 @@ import type { Action, ActorResponse } from "./action.js";
 import { WayfordError } from "./error.js";
 import {
   decisionRecordFixture,
+  infoRunEventFixtures,
+  infoRunResultFixture,
   observationFixture,
   profileFixture,
   runEventFixtures,
   runResultFixture,
+  taskFixture,
   taskFixtures,
 } from "./fixtures/index.js";
 import { type FullObservation, type ObservedElement, toActorObservation } from "./observation.js";
@@ -44,6 +47,8 @@ describe("RunResult and RunEvent schemas", () => {
   test("the fixtures validate", () => {
     expect(RunResult.safeParse(runResultFixture).success).toBe(true);
     expect(RunEvent.array().safeParse(runEventFixtures).success).toBe(true);
+    expect(RunResult.safeParse(infoRunResultFixture).success).toBe(true);
+    expect(RunEvent.array().safeParse(infoRunEventFixtures).success).toBe(true);
   });
 
   test("RunEvent is a closed union: an unknown type is rejected", () => {
@@ -1927,5 +1932,35 @@ describe("the step an information goal ends on (#7)", () => {
     }
     expect(RunStep.safeParse({ ...shown, infoShown: "the arrival" }).success).toBe(false);
     expect(RunStep.safeParse(shown).success).toBe(true);
+  });
+
+  test("the info fixture's events fold to its result", () => {
+    expect(runResultFromEvents(infoRunEventFixtures)).toEqual(infoRunResultFixture);
+    // Step 0 clicks Deliveries, and step 1 is the page that click left, which shows the arrival.
+    expect(infoRunResultFixture.steps).toHaveLength(2);
+    const [first, second] = infoRunResultFixture.steps;
+    const landed = completeStep(first, "info step 0");
+    const shown = shownStep(second, "info step 1");
+    expect(shown.urlBefore).toBe(landed.urlAfter);
+    expect(shown.infoShown).toBe("e7");
+    // The one model call was step 0's.
+    expect(infoRunResultFixture.cost).toEqual(landed.cost);
+  });
+
+  test("each fixture run's success is its task's", () => {
+    const infoStarted = infoRunEventFixtures[0];
+    if (infoStarted?.type !== "runStarted") {
+      throw new Error("the info fixture stream must open with runStarted");
+    }
+    const runs = [
+      { name: "run-events.json", run: started },
+      { name: "run-result.json", run: runResultFixture },
+      { name: "run-events-info.json", run: infoStarted },
+      { name: "run-result-info.json", run: infoRunResultFixture },
+    ];
+    for (const { name, run } of runs) {
+      expect(run.success, name).toBeDefined();
+      expect(run.success, name).toEqual(taskFixture(run.taskId).success);
+    }
   });
 });
