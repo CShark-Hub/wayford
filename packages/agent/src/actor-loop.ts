@@ -7,9 +7,13 @@
  *
  * The model sits behind the Actor backend (`actor-backend.ts`). The ref check and the one retry
  * are the loop's, so every backend obeys them, and success is the browser's to decide
- * (`success.ts`), never the model's. Every event is checked against core's `RunEvent` before it is
- * kept, and the run's `RunResult` is the fold of those events (`runResultFromEvents`), the record
- * s4-03 stores and the dashboard replays.
+ * (`success.ts`), never the model's. An information goal (`infoShown`, #7) is the loop's own to
+ * decide, on what the persona is shown: once a step's action lands, the page it left is measured
+ * and perceived as the next step's observation, and when a visible element of that projection
+ * holds the goal's value, the run ends `success` on that observation, with no model asked
+ * (`walk`). Every event is checked against core's `RunEvent` before it is kept, and the run's
+ * `RunResult` is the fold of those events (`runResultFromEvents`), the record s4-03 stores and the
+ * dashboard replays.
  *
  * Between the answer and the plan, stage 7's dice may rewrite the action proposed (`behaviour.ts`),
  * each roll the next draw of one behaviour stream per run, `rng(run seed)`, so a stored run replays
@@ -31,6 +35,7 @@ import {
   type FinishedOutcome,
   type FullObservation,
   HttpUrl,
+  infoShownIn,
   newId,
   type Observation,
   type Profile,
@@ -42,7 +47,6 @@ import {
   rng,
   runResultFromEvents,
   Seed,
-  SuccessCondition,
   sweptValueOf,
   type Task,
   toActorObservation,
@@ -72,7 +76,7 @@ import { checkSuccessCondition, type SuccessWatch, watchSuccess } from "./succes
 
 /**
  * The step cap when the caller sets none: an engine guard, like core's `MAX_WAIT_MS`, about ten
- * times either goal's route on the target app. It is no persona threshold. io sets a task's own
+ * times any goal's route on the target app. It is no persona threshold. io sets a task's own
  * cap from Scout's shortest path when it has one (core's `stepCapOf`), and every run records the
  * cap it ran on (`maxSteps` on `runStarted`), so it is never read from the environment.
  */
@@ -141,11 +145,13 @@ export interface RunActorOptions {
  * the behaviour dice on it, carries out what they leave and records it. The run ends `success`
  * when the task's condition holds after an action, `gave_up` on a performed `giveUp`, and
  * `budget_exceeded` once `maxSteps` steps have run or the persona's `budgetSeconds` have passed on
- * the simulated clock (B3). A step's simulated time is added to the run's once its action is
- * planned, and a step whose time takes the run past the budget stays planned and is never
- * performed; a wasted step's is added when it is wasted, and the cap and the budget are checked
- * again at the end of every step, wasted ones included, after the other two checks. Any failure
- * ends it `error`, with the step in progress kept as far as its events went.
+ * the simulated clock (B3). An information goal holds on the page the action left as the persona
+ * is shown it, and the run ends on that observation, one step more that asks no model, plans
+ * nothing and may stand past the cap (#7). A step's simulated time is added to the run's once its
+ * action is planned, and a step whose time takes the run past the budget stays planned and is
+ * never performed; a wasted step's is added when it is wasted, and the cap and the budget are
+ * checked again at the end of every step, wasted ones included, after the other two checks. Any
+ * failure ends it `error`, with the step in progress kept as far as its events went.
  *
  * What a caller, s4-03 first, can rely on:
  * - A run that emitted `runStarted` ends with exactly one terminal event, `runFinished` or
@@ -167,7 +173,7 @@ export interface RunActorOptions {
  *   `maxSteps` that is not a positive integer, a seed that is not a `Seed`, an empty `runsDir`,
  *   `params` with no `jargon`, a `sweep` whose value is not the one the profile sets on its axis,
  *   or a `runStarted` that fails
- *   its schema (a bad run id, task id, profile id, start URL or sweep); with
+ *   its schema (a bad run id, task id, profile id, start URL, sweep or success condition); with
  *   `startUrlFor`'s `invalid_target_app_params` for `params` given out of range; and with whatever
  *   the backend factory throws.
  *   Once `runStarted` is out, every failure is the run's own `runFailed`, and `runActor` rejects
@@ -226,6 +232,8 @@ export async function runActor(options: RunActorOptions): Promise<RunResult> {
     ...(backend.sampling === undefined ? {} : { actorSampling: backend.sampling }),
     ...(options.sweep === undefined ? {} : { sweep: options.sweep }),
     maxSteps,
+    // Every kind, so the verdict can be derived again from the run (#7).
+    success: task.success,
   });
   if (!started.success) {
     const message = `Invalid run input:\n${z.prettifyError(started.error)}`;
@@ -255,9 +263,11 @@ export async function runActor(options: RunActorOptions): Promise<RunResult> {
 
   try {
     deliver(started.data);
-    // Before a context, a video and a trace are opened for a run no step could make succeed. A
-    // task that fails its schema is `openRunContext`'s to refuse.
-    if (SuccessCondition.safeParse(task.success).success) checkSuccessCondition(task.success);
+    // Before a context, a video and a trace are opened for a run no step could make succeed.
+    // `runStarted` parsed, so a condition the task gives holds to its schema. `runStarted` takes
+    // a run with none, as runs stored before #7 have, so a task that fails its schema anywhere
+    // else, its condition left out included, is `openRunContext`'s to refuse.
+    if (task.success !== undefined) checkSuccessCondition(task.success);
     run = await openRunContext({
       browser,
       profile,
@@ -405,10 +415,19 @@ async function walk(loop: Loop): Promise<Finish> {
   // the next movement starts, undefined until the first press (`plannedStepMs`).
   let simulatedMs = 0;
   let cursor: Point | undefined;
+  // An information goal's value (#7), checked on the page each landed action leaves. URL, selector
+  // and request goals never peek.
+  const { success } = loop.task;
+  const expected = success.type === "infoShown" ? success.expected : undefined;
+  // That page as `peek` measured it, when it missed: the next step's observation, so no page an
+  // action left is measured twice. Used once: a wasted step's next observation is measured
+  // afresh, since no action landed.
+  let peeked: Peek | undefined;
   for (let k = 0; ; k++) {
     // B4 reads the target's size and the controls around it off the step's evidence, `full`;
     // the model is shown `shown` alone.
-    const full = await observe(loop, k);
+    const full = await observe(loop, k, peeked);
+    peeked = undefined;
     const shown = toActorObservation(full);
     const answer = await ask(loop, k, shown, history);
     if (answer === undefined) {
@@ -455,6 +474,20 @@ async function walk(loop: Loop): Promise<Finish> {
       history.push({ observation: shown, proposed });
       // 5. The end checks, success first, so the last step the cap allows can still succeed.
       if (met) return { outcome: "success" };
+      // An information goal in the same slot: the page the action left, a giveUp's included, as
+      // step k + 1 would observe it. When a visible element holds the value, that observation is
+      // emitted and the run ends on it, with no model asked; otherwise it is kept for step k + 1,
+      // and dropped when a check below ends the run.
+      if (expected !== undefined) {
+        peeked = await peek(loop, k + 1);
+        const hit =
+          "observation" in peeked &&
+          infoShownIn(toActorObservation(peeked.observation), expected) !== undefined;
+        if (hit) {
+          await observe(loop, k + 1, peeked);
+          return { outcome: "success" };
+        }
+      }
       // The performed one: a giveUp B2 turned into a scroll does not end the run.
       if (performed.type === "giveUp") return { outcome: "gave_up" };
     }
@@ -488,29 +521,51 @@ function ranOut(loop: Loop, k: number, limit: RunLimit, simulatedMs: number): Fi
 /**
  * 1. Observe: the page measured once it holds still, perceived through the persona's thresholds,
  * and emitted whole as evidence. Returns that evidence; the loop derives what the model is shown.
+ *
+ * Given a peek, it emits the peek's observation, or throws its failure, and measures nothing: on
+ * an information goal, the page an action left was measured once already, to be checked (#7).
  */
-async function observe(loop: Loop, k: number): Promise<FullObservation> {
+async function observe(loop: Loop, k: number, peeked?: Peek): Promise<FullObservation> {
+  const looked = peeked ?? (await peek(loop, k));
+  if ("failure" in looked) throw looked.failure;
+  loop.emit({ type: "stepObserved", stepIndex: k, observation: looked.observation });
+  return looked.observation;
+}
+
+/** What `peek` found: step `k`'s observation, or the failure that step's `observe` throws. */
+type Peek = { observation: FullObservation } | { failure: WayfordError };
+
+/**
+ * The page as step `k` observes it, and emits nothing: measured once it holds still and perceived
+ * through the persona's thresholds. `walk` peeks at the page each landed action leaves on an
+ * `infoShown` task, and `observe` measures through it, so a peek and the observation it becomes
+ * are one measurement, perceived once: the peek draws nothing, and `perceive` is a pure function of
+ * the measurement, the profile and the run seed (F5 AC1).
+ *
+ * A page that is not http(s) is not measured: the peek keeps the `off_http_page` failure, which the
+ * next step's `observe` throws, so a give-up, the cap or the budget still ends the run first. It
+ * catches nothing: a measure that throws ends the run, as `land`'s failed settle does
+ * (`docs/CONVENTIONS.md`, "Errors").
+ */
+async function peek(loop: Loop, k: number): Promise<Peek> {
   const { page, isMobile } = loop.run;
   // A browser error page or about:blank cannot be measured (`FullObservation.url` is an
   // `HttpUrl`), and the loop never steps back on the persona's behalf.
   const url = page.url();
   if (!HttpUrl.safeParse(url).success) {
-    throw new WayfordError(
-      "off_http_page",
-      `step ${k} cannot observe ${url}: the filter measures only http(s) pages`,
-    );
+    const why = `step ${k} cannot observe ${url}: the filter measures only http(s) pages`;
+    return { failure: new WayfordError("off_http_page", why) };
   }
   const { measurement, skipped } = await settled(loop, async () => ({
     measurement: await collect(page, { isMobile }),
   }));
   noteSkipped(loop, k, skipped);
   // `perceive` does not know the step, and the fold rejects an observation of another one.
-  const full: FullObservation = {
+  const observation: FullObservation = {
     ...perceive(measurement, loop.profile, loop.seed, { jargon: loop.jargon }),
     stepIndex: k,
   };
-  loop.emit({ type: "stepObserved", stepIndex: k, observation: full });
-  return full;
+  return { observation };
 }
 
 /**
@@ -586,6 +641,10 @@ async function ask(
  * one. Success is checked on the document the screenshot shows, so a step that ends the run
  * `success` has the evidence of it. The action has landed by then, so a failure here still emits
  * `actionPerformed`, with no screenshot, before it ends the run.
+ *
+ * An information goal's watch is never met here: the browser cannot see what the persona was
+ * shown. `walk` checks that goal next, on the page this action left, measured and perceived as the
+ * next step's observation (`peek`); the screenshot taken here shows that page (#7).
  */
 async function land(loop: Loop, k: number, arrival: Arrival): Promise<boolean> {
   const { run, watch } = loop;

@@ -162,10 +162,16 @@ export function click(role: string, name: string): (request: Request) => ActorRe
 // What a run stored
 // ---------------------------------------------------------------------------
 
-/** How each step was stored. */
+/** How each step was stored: `shown` for the step an information goal ended on (#7). */
 export function kinds(result: RunResult): string[] {
   return result.steps.map((step) =>
-    "wasted" in step ? "wasted" : "incomplete" in step ? "incomplete" : "complete",
+    "wasted" in step
+      ? "wasted"
+      : "incomplete" in step
+        ? "incomplete"
+        : "infoShown" in step
+          ? "shown"
+          : "complete",
   );
 }
 
@@ -190,12 +196,16 @@ export function diceOf(result: RunResult) {
   return result.steps.map((step) => ("dice" in step ? step.dice : undefined));
 }
 
-/** The history each step's turn renders, rebuilt from the stored steps before it. */
+/**
+ * The history each step's turn renders, rebuilt from the stored steps before it. A shown step is
+ * always a run's last, so no turn comes after it: it throws on one, which asked no model and
+ * planned nothing, as on a step cut short before its plan.
+ */
 export function historyOf(steps: readonly RunStep[]): HistoryStep[] {
   return steps.map((step) => {
     const observation = toActorObservation(step.fullObservation);
     if ("wasted" in step) return { observation, wasted: true };
-    if (step.proposedAction === undefined) {
+    if ("infoShown" in step || step.proposedAction === undefined) {
       throw new Error(`step ${step.stepIndex} planned no action`);
     }
     return { observation, proposed: step.proposedAction };

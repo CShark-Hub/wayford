@@ -130,6 +130,22 @@ test("checkSuccessCondition passes a selectorPresent condition: only a page can 
   expect(() => checkSuccessCondition({ type: "selectorPresent", selector: "p[" })).not.toThrow();
 });
 
+test("checkSuccessCondition passes an infoShown condition, and its watch is never met", async () => {
+  // Its schema holds its rules, and only the persona's filtered observation can tell whether it
+  // holds, which the Actor loop reads (#7).
+  const condition: SuccessCondition = { type: "infoShown", expected: "$249" };
+  expect(() => checkSuccessCondition(condition)).not.toThrow();
+  await withPage(async (page, context) => {
+    // The page holds the value, and the watch still does not say so: the browser cannot see what
+    // the persona was shown.
+    await page.setContent("<p>Price: $249</p>");
+    const watch = watchSuccess(context, condition);
+    expect(await watch.met(page, page.url())).toBe(false);
+    watch.stop();
+    expect(await watch.met(page, page.url())).toBe(false);
+  });
+});
+
 describe("watchSuccess", () => {
   test("urlMatches decides on the URL it is given, the one the step stores", async () => {
     await withPage(async (page, context) => {
