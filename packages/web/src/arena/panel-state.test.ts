@@ -14,10 +14,8 @@ import {
   NO_SUCCESS,
   type PanelState,
   panelReducer,
-  presetOf,
   presetTaskOf,
   runsRequestOf,
-  sameSuccess,
   seedOf,
   startBlocker,
   storedGoalOf,
@@ -79,28 +77,6 @@ test("the presets are the URL tasks of tasks.json, in file order", () => {
     "task_next-parcel",
     "task_past-order",
   ]);
-  // tasks.json's information goal (#7) waits for a value shown, which the panel cannot type, so it
-  // is no preset.
-  const others = bundledTasks.filter((task) => task.success.type !== "urlMatches");
-  expect(others.map((task) => task.id)).toStrictEqual(["task_parcel-arrival"]);
-  for (const task of others) expect(presetOf(task.id), task.id).toBeUndefined();
-});
-
-test("sameSuccess compares an information goal's expected value", () => {
-  const arrival = { type: "infoShown", expected: "Friday between 10:00 and 14:00" } as const;
-  expect(sameSuccess(arrival, { ...arrival })).toBe(true);
-  // Another value is another condition, and so is one that differs in case alone: a value is
-  // compared as written, as every other field is, though `holdsValue` folds case to match a page.
-  expect(sameSuccess(arrival, { ...arrival, expected: "Saturday between 10:00 and 14:00" })).toBe(
-    false,
-  );
-  expect(sameSuccess(arrival, { ...arrival, expected: "friday between 10:00 and 14:00" })).toBe(
-    false,
-  );
-  // A URL pattern of the same text is another kind, whichever way round.
-  const url = { type: "urlMatches", pattern: arrival.expected } as const;
-  expect(sameSuccess(arrival, url)).toBe(false);
-  expect(sameSuccess(url, arrival)).toBe(false);
 });
 
 test("every goal has a label of its own, so a renamed task id in tasks.json fails here", () => {

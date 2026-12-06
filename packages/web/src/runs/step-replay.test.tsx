@@ -826,17 +826,13 @@ describe("the step an information goal ended on (#7)", () => {
   });
 
   test("a shown step's closing note calls the text the prompt the model would have read", () => {
-    // The note is the section's last paragraph: the meta is its first, and the text is a list.
-    const note = (markup: string, heading: string) =>
-      lineOf(
-        [...sectionOf(markup, heading).matchAll(/<p(?:\s[^>]*)?>(.*?)<\/p>/gs)].at(-1)?.[1] ?? "",
-      );
-    expect(note(html, READ)).toBe(
-      "The page part of the prompt the model would have read, as stored.",
+    // The note closes the section, so the section's text ends with it.
+    expect(lineOf(sectionOf(html, READ))).toMatch(
+      /The page part of the prompt the model would have read, as stored\.$/,
     );
     // The step before it asked the model, so its note says the text was the prompt's.
-    expect(note(replay(0, infoRunResultFixture), "What the model read")).toBe(
-      "The page part of the prompt, as stored.",
+    expect(lineOf(sectionOf(replay(0, infoRunResultFixture), "What the model read"))).toMatch(
+      /The page part of the prompt, as stored\.$/,
     );
   });
 

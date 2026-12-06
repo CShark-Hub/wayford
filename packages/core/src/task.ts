@@ -175,11 +175,7 @@ export function matchableUrlPattern(pattern: string): boolean {
 // Information shown
 // ---------------------------------------------------------------------------
 
-/**
- * A text as `holdsValue` compares it: every run of whitespace, Unicode's included, as one space,
- * trimmed, and lower-cased with `toLowerCase`, never a locale's, so a text folds the same on every
- * machine.
- */
+/** A text folded as `holdsValue` says. */
 function foldText(text: string): string {
   return text.replace(/\s+/gu, " ").trim().toLowerCase();
 }
@@ -193,11 +189,10 @@ function wholeValue(expected: string): RegExp | undefined {
   const value = foldText(expected);
   if (value === "") return undefined;
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // No letter, mark or digit glued to an end that is one: "lane" is not held by "planet".
+  // No letter, mark or digit glued to an end that is one.
   const lead = /^[\p{L}\p{M}\p{N}]/u.test(value) ? "(?<![\\p{L}\\p{M}\\p{N}])" : "";
   const tail = /[\p{L}\p{M}\p{N}]$/u.test(value) ? "(?![\\p{L}\\p{M}\\p{N}])" : "";
-  // No decimal separator joining a number to more digits: "$249" is not held by "$249.00", nor
-  // "249" by "1,249".
+  // No decimal separator joining a number to more digits.
   const leadNumber = /^\p{N}/u.test(value) ? "(?<!\\p{Nd}[.,])" : "";
   const tailNumber = /\p{N}$/u.test(value) ? "(?![.,]\\p{Nd})" : "";
   return new RegExp(`${lead}${leadNumber}${escaped}${tail}${tailNumber}`, "u");
@@ -207,7 +202,8 @@ function wholeValue(expected: string): RegExp | undefined {
  * Whether `text` holds `expected` as a whole value once both are folded (#7).
  *
  * The fold makes every run of whitespace, Unicode's included, one space, then trims and lower-cases
- * with `toLowerCase`. A value that folds to nothing is held by nothing.
+ * with `toLowerCase`, never a locale's, so a text folds the same on every machine. A value that
+ * folds to nothing is held by nothing.
  *
  * Whole means nothing is glued to the value where it occurs: no letter, mark or digit beside an
  * end of it that is one, and no `.` or `,` joining a number at either end to more decimal digits.
@@ -229,13 +225,9 @@ export function holdsValue(text: string, expected: string): boolean {
  * where an `infoShown` condition holds, or `undefined` where it does not.
  *
  * It reads the Actor-facing projection, so only what passed the filter for this persona counts: a
- * full observation does not typecheck, since its elements may be invisible and lack a ref. Of the
- * elements shown it counts the `visible` ones, renamed ones included, and reads their names alone:
- * never the title or the URL, which come from the page unfiltered, never a position, and never an
- * element the projection shows degraded, whatever its mask spared. A degraded element was seen but
- * misread, and whether its mask spares the value hangs on the seed and on the rest of its name.
- * The projection shows a degraded element that K2 renamed as `visible` and unmasked, so that one
- * counts: `docs/RULES.md`'s known leak ("Several rules").
+ * full observation does not typecheck. Of the elements shown it reads the names of the `visible`
+ * ones, renamed ones included, and never the title, the URL or an element shown degraded (ADR 0006,
+ * D2, with its known leak).
  *
  * The first match wins, so a replay names the same element. One rule for the Actor loop, which
  * checks the page each landed action leaves, and for the fold of a run's events

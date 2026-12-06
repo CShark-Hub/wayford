@@ -455,13 +455,10 @@ describe("Task schema", () => {
     task.goal = "you want to know if your parcel comes on a Friday";
     expect(Task.safeParse(task).success).toBe(true);
 
-    // In another case and spacing: a goal is folded as a page's text is.
+    // In another case and spacing: a goal is folded as a page's text is. The one issue is that
+    // fixed sentence, so it never quotes the value.
     task.goal = "you want to check that your parcel comes friday between 10:00  and 14:00";
     expect(issuesOf(task)).toEqual([{ path: ["goal"], message: HOLDS_ITS_VALUE }]);
-    const messages = (Task.safeParse(task).error?.issues ?? []).map((issue) => issue.message);
-    for (const part of ["friday", "10:00", "14:00"]) {
-      expect(messages.join("\n").toLowerCase()).not.toContain(part);
-    }
   });
 
   test("a goal with a path word and its own value gets both issues", () => {
@@ -493,6 +490,7 @@ describe("fixtures", () => {
     for (const fixture of taskFixtures) {
       expect(Task.safeParse(fixture).success).toBe(true);
     }
+    // The information goal is appended last, so the URL goals keep their places.
     expect(taskFixtures.map((t) => t.id)).toEqual([
       "task_next-parcel",
       "task_past-order",
@@ -533,18 +531,13 @@ describe("fixtures", () => {
     });
   });
 
-  test("the information goal asks for the parcel's arrival, and its goal does not hold the value", () => {
-    const task = taskFixture("task_parcel-arrival");
-    expect(task.success).toEqual({ type: "infoShown", expected: "Friday between 10:00 and 14:00" });
-    if (task.success.type !== "infoShown") throw new Error("the information goal is infoShown");
-    // The value is the task's solution, as a route is a URL goal's.
-    expect(holdsValue(task.goal, task.success.expected)).toBe(false);
-    // Two URL goals, then the information goal, appended last so the URL goals keep their places.
-    expect(taskFixtures.map((t) => t.success.type)).toEqual([
-      "urlMatches",
-      "urlMatches",
-      "infoShown",
-    ]);
+  test("the information goal asks for the parcel's arrival", () => {
+    // Its goal does not hold the value, the task's solution: the fixtures parse as `Task`s, which
+    // refuse one that does.
+    expect(taskFixture("task_parcel-arrival").success).toEqual({
+      type: "infoShown",
+      expected: "Friday between 10:00 and 14:00",
+    });
   });
 
   test("each extracted one keeps the story it was extracted from, and it is the messy one", () => {

@@ -206,13 +206,8 @@ export function presetOf(id: TaskId): Goal | undefined {
   return GOAL_PRESETS.find((preset) => preset.id === id);
 }
 
-/**
- * Whether `a` and `b` are the one condition: same type, same fields, each as written. A stored task
- * checked from a preset carries the preset's condition unchanged, so two information goals whose
- * values differ in case alone are two conditions here, though `holdsValue` folds case when it
- * matches a page.
- */
-export function sameSuccess(a: SuccessCondition, b: SuccessCondition): boolean {
+/** Whether `a` and `b` are the one condition: same type, same fields. */
+function sameSuccess(a: SuccessCondition, b: SuccessCondition): boolean {
   switch (a.type) {
     case "urlMatches":
       return b.type === a.type && b.pattern === a.pattern;

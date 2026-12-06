@@ -237,7 +237,9 @@ describe("URL contract", () => {
   });
 
   test("URL goal patterns are `**` plus their path, and no other contract path ends that way", () => {
-    const urlGoals = GOALS.filter((goal) => "pattern" in goal);
+    const urlGoals = GOALS.flatMap(({ id, path, success }) =>
+      success.type === "urlMatches" ? [{ id, path, pattern: success.pattern }] : [],
+    );
     // Not vacuous: the easy and the hard goal are the URL goals.
     expect(urlGoals.map((goal) => goal.id)).toEqual(["easy", "hard"]);
     for (const goal of urlGoals) {
@@ -252,7 +254,9 @@ describe("URL contract", () => {
   // in a block: the whole-value rule is core's `holdsValue`, which agent's
   // `actor-loop.browser.test.ts` runs on this page.
   test("the information goal's page contains its value, folded, within one block of text", () => {
-    const infoGoals = GOALS.filter((goal) => "expected" in goal);
+    const infoGoals = GOALS.flatMap(({ id, path, success }) =>
+      success.type === "infoShown" ? [{ id, path, expected: success.expected }] : [],
+    );
     // Not vacuous: the arrival goal is the information goal.
     expect(infoGoals.map((goal) => goal.id)).toEqual(["arrival"]);
     for (const goal of infoGoals) {

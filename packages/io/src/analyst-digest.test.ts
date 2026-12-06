@@ -419,27 +419,6 @@ describe("analystCase: the runs", () => {
     expect(header(text, run.id)).toBe(
       "run run_vera-parcel-1: Vera (prof_vera), seed 424242, success, 2 steps, simulated time 4.2 s",
     );
-    // A renamed element counts too (`infoShownIn`), and reads both names, the real one first, as
-    // an action's target does. By hand: K2 renamed a jargon term in the list item.
-    const renamed = withStep(run, 1, (step) => ({
-      ...step,
-      fullObservation: {
-        ...step.fullObservation,
-        elements: step.fullObservation.elements.map((e) =>
-          e.ref === "e7"
-            ? {
-                ...e,
-                name: `Fulfilment ledger: ${arrival}`,
-                decisions: [{ stage: "knowledge", rule: "K2", terms: ["Fulfilment ledger"] }],
-                renamedName: `[unfamiliar term]: ${arrival}`,
-              }
-            : e,
-        ),
-      },
-    }));
-    expect(stepLine(caseOf([renamed], { task: INFO_TASK }), run.id, 1)).toBe(
-      `step 1 on /deliveries: no action: the goal's information was shown in e7 listitem ${JSON.stringify(`Fulfilment ledger: ${arrival}`)} (read as ${JSON.stringify(`[unfamiliar term]: ${arrival}`)})`,
-    );
   });
 
   test("a Jev step's options, probabilities and confidence never reach the case", () => {

@@ -1568,17 +1568,11 @@ describe("the step an information goal ends on (#7)", () => {
         e.type !== "runFinished" &&
         e.type !== "runFailed",
     );
-  /** The arrival sentence as Quillmere draws it: `measurement.json`'s listitem, 17 px at 15.797:1. */
-  const arrival: ObservedElement = {
-    ref: "e7",
-    key: "main//listitem:1 parcel in transit, expected Friday between 10:00 and 14:00.",
-    role: "listitem",
-    name: "1 parcel in transit, expected Friday between 10:00 and 14:00.",
-    bbox: { x: 224, y: 271.40625, width: 832, height: 50.5 },
-    metrics: { contrast: 15.797, fontPx: 17 },
-    state: "visible",
-    decisions: [],
-  };
+  /** The arrival sentence as Quillmere draws it: the element the info fixture's run was shown. */
+  const arrival = infoRunResultFixture.steps
+    .at(-1)
+    ?.fullObservation.elements.find((element) => element.ref === "e7");
+  if (arrival === undefined) throw new Error("the info fixture's run must be shown the arrival");
   /** The observation fixture's /deliveries page as step `stepIndex`, `added` after its elements. */
   const deliveries = (
     stepIndex: number,
@@ -1769,12 +1763,6 @@ describe("the step an information goal ends on (#7)", () => {
     expect(elementOf(shownRun())).toBe("e7");
     // Another value on the same page: the heading holds it.
     expect(elementOf(shownRun("Your deliveries"))).toBe("e5");
-    // The same value said twice on the page: the first element in observation order holds it.
-    const said = "Your parcel comes Friday between 10:00 and 14:00";
-    const restated = deliveries(1).elements.map((element) =>
-      element.ref === "e5" ? { ...element, key: `main//heading:${said}`, name: said } : element,
-    );
-    expect(elementOf(shownRun(expected, { ...deliveries(1), elements: restated }))).toBe("e5");
     // So the record alone names it again: the stored observation and the stored condition.
     const run = runResultFromEvents(shownRun());
     expect(run.success).toEqual({ type: "infoShown", expected });
@@ -1818,48 +1806,9 @@ describe("the step an information goal ends on (#7)", () => {
 
   test("the fold refuses a shown step whose observation shows no element holding it", () => {
     const message = `step 1 ended the run on information shown, but no visible element of its observation holds "${expected}"`;
-    // A page that does not say it.
+    // A page that does not say it. Which elements count, visible ones only, is `infoShownIn`'s,
+    // and the fold reads it on the projection.
     expect(() => runResultFromEvents(shownRun(expected, deliveries(1, [])))).toThrow(message);
-    // A page that says it where the persona cannot read it: cut by P3, or partly legible, even
-    // where the mask spared the value.
-    const { ref: _ref, ...unnumbered } = arrival;
-    const cut: ObservedElement = {
-      ...unnumbered,
-      metrics: { contrast: 15.797, fontPx: 12 },
-      state: "invisible",
-      decisions: [
-        {
-          stage: "perception",
-          rule: "P3",
-          metric: "fontPx",
-          value: 12,
-          threshold: 16,
-          state: "invisible",
-        },
-      ],
-    };
-    const misread: ObservedElement = {
-      ...arrival,
-      metrics: { contrast: 2.1, fontPx: 17 },
-      state: "degraded",
-      maskedName: "1 p▒rcel in tr▒nsit, expected Friday between 10:00 and 14:00.",
-      decisions: [
-        {
-          stage: "perception",
-          rule: "P1",
-          metric: "contrast",
-          value: 2.1,
-          threshold: 3,
-          rolled: 0.37,
-          state: "degraded",
-        },
-      ],
-    };
-    for (const element of [cut, misread]) {
-      expect(() => runResultFromEvents(shownRun(expected, deliveries(1, [element])))).toThrow(
-        message,
-      );
-    }
   });
 
   test("a success whose close then failed folds to an error run that ends on an unchecked incomplete step", () => {

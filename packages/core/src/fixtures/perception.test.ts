@@ -226,11 +226,10 @@ describe("perception decisions in the fixtures", () => {
   });
 
   test("an element with no decision is checked too: the arrival at 12 px is a cut none stores", () => {
+    // The cut oracle's own failing case, as #77's below is the other two's: e7 stores no decision,
+    // so an oracle that read stored decisions alone would pass it.
     const shown = infoRunResultFixture.steps.at(-1)?.fullObservation;
     if (shown === undefined) throw new Error("the info fixture run must have a last step");
-    const perception = profileFixture(infoRunResultFixture.profileId).perception;
-    // The arrival as stored, 17 px at 15.797:1, passes every cut of Vera's.
-    expect(unstoredCuts([shown], perception)).toEqual([]);
     const small = FullObservation.parse({
       ...shown,
       elements: shown.elements.map((element) =>
@@ -239,6 +238,7 @@ describe("perception decisions in the fixtures", () => {
           : element,
       ),
     });
+    const perception = profileFixture(infoRunResultFixture.profileId).perception;
     expect(unstoredCuts([small], perception)).toEqual([
       "step 1 main//listitem:1 parcel in transit, expected Friday between 10:00 and 14:00.: fontPx 12 is below 16, and no decision stores the cut",
     ]);

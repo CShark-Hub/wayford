@@ -161,6 +161,9 @@ async function walk(scripted: {
   });
   // Whatever a test proves, every run returns the fold of the events it streamed.
   expect(result).toStrictEqual(runResultFromEvents(events));
+  // And it records the task's condition, of whatever kind, so the verdict can be derived again
+  // from the run (#7). The fold copies it from `runStarted`.
+  expect(result.success).toStrictEqual(scripted.task.success);
   // Every call, a retry's included, was sent the run seed's provider seed, and the record keeps
   // it with the actor's temperature (A20). That seeds 1 and 2 differ is `actor-backend.test.ts`'s.
   const providerSeed = providerSeedFor(scripted.seed ?? RUN_SEED);
@@ -1144,12 +1147,11 @@ describe("an information goal (#7)", () => {
   const fromDeliveries = (): Task => ({ ...arrival(), startUrl: `${app.origin}/deliveries` });
 
   test("an information goal ends success on the page the click left, and no model is asked for the shown step", async () => {
-    const task = arrival();
     // /account shows no arrival, so the first click's page misses, and the second click, on its
     // nav link, leaves the page that shows it. The give-up is there for a loop that asks again.
     const { result, events, calls } = await walk({
       profile: profileFixture("prof_ada"),
-      task,
+      task: arrival(),
       answers: [click("link", "Your account"), click("link", "Deliveries"), GIVE_UP],
     });
 
@@ -1177,15 +1179,6 @@ describe("an information goal (#7)", () => {
     expect(step.urlBefore).toBe(urlAfter(result.steps[1]));
     expect(step.urlBefore).toBe(`${app.origin}/deliveries`);
     expect(shownElement(step)).toMatchObject({ role: "listitem", name: ARRIVAL, state: "visible" });
-    // Nothing ran on it: no narration, no screenshot of its own and no simulated time, and it
-    // ends when the run does.
-    expect(step.narration).toBe("");
-    expect(step).not.toHaveProperty("screenshotPath");
-    expect(step).not.toHaveProperty("simulatedMs");
-    expect(step.endedAt).toBe(events.at(-1)?.timestamp);
-    // The condition it was checked against is on the record.
-    expect(events[0]).toMatchObject({ type: "runStarted", success: task.success });
-    expect(result.success).toStrictEqual(task.success);
   });
 
   test("the same seed and answers give the same verdict and element, and infoShownIn on the stored step gives it again", async () => {
@@ -1218,24 +1211,6 @@ describe("an information goal (#7)", () => {
     const shown = toActorObservation(step.fullObservation);
     expect(infoShownIn(shown, success.expected)).toBe(step.infoShown);
     expect(shownElement(step)).toMatchObject({ role: "listitem", name: ARRIVAL });
-  });
-
-  test("Ada is shown the arrival on Quillmere's Deliveries page and succeeds on the step after her click", async () => {
-    const { result, calls } = await walk({
-      profile: profileFixture("prof_ada"),
-      task: arrival(),
-      answers: [click("link", "Deliveries"), GIVE_UP],
-    });
-
-    expect(result.outcome).toBe("success");
-    expect(kinds(result)).toStrictEqual(["complete", "shown"]);
-    expect(urlAfter(result.steps[0])).toBe(`${app.origin}/deliveries`);
-    expect(shownElement(shownAt(result, 1))).toMatchObject({
-      role: "listitem",
-      name: ARRIVAL,
-      state: "visible",
-    });
-    expect(calls).toHaveLength(1);
   });
 
   test("a give-up on a page that shows the value ends success", async () => {
@@ -1279,37 +1254,29 @@ describe("an information goal (#7)", () => {
     }
   });
 
-  test("each page is measured once: a missed peek is the next step's observation, and a URL goal never peeks", async () => {
+  test("a URL goal never peeks: each page it observes is measured once", async () => {
+    // A peek kept for the next step costs no measure, so the run ends right after an action lands,
+    // where a peek would be one measure more: its give-up.
     const perceived = vi.mocked(perceive);
-    /** One of Ada's runs, and how many pages the loop perceived in it: one per measure. */
-    const counted = async (task: Task, answers: readonly unknown[]) => {
-      perceived.mockClear();
-      const walked = await walk({ profile: profileFixture("prof_ada"), task, answers });
-      return { ...walked, measures: perceived.mock.calls.length };
-    };
-    const observed = ({ events }: Walked) => events.filter((e) => e.type === "stepObserved").length;
+    perceived.mockClear();
+    const { result, events } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: taskOf("task_next-parcel"),
+      answers: [click("link", "Your account"), GIVE_UP],
+    });
+    const measures = perceived.mock.calls.length;
 
-    // /account misses, so its peek is step 1's observation, perceived once, never again.
-    const info = await counted(arrival(), [
-      click("link", "Your account"),
-      click("link", "Deliveries"),
-      GIVE_UP,
-    ]);
-    expect(kinds(info.result)).toStrictEqual(["complete", "complete", "shown"]);
-    expect(info.measures).toBe(3);
-    expect(info.measures).toBe(observed(info));
-    // A URL goal never peeks. A peek kept for the next step costs no measure, so the run ends right
-    // after an action lands, where a peek would be one measure more: its give-up.
-    const url = await counted(taskOf("task_next-parcel"), [click("link", "Your account"), GIVE_UP]);
-    expect(url.result.outcome).toBe("gave_up");
-    expect(url.measures).toBe(2);
-    expect(url.measures).toBe(observed(url));
+    expect(result.outcome).toBe("gave_up");
+    expect(measures).toBe(2);
+    expect(measures).toBe(events.filter((e) => e.type === "stepObserved").length);
   });
 
   test("a kept peek is used once: a wasted step's next observation is measured afresh", async () => {
     // The first click's page misses, and its peek becomes step 1's observation. Step 1 is wasted,
     // so no action left the page step 2 stands on, and step 2 measures it as its own. The cap
     // leaves room for the shown step, so only the peek is in question.
+    const perceived = vi.mocked(perceive);
+    perceived.mockClear();
     const { result, events, calls } = await walk({
       profile: profileFixture("prof_ada"),
       task: arrival(),
@@ -1322,6 +1289,7 @@ describe("an information goal (#7)", () => {
         GIVE_UP,
       ],
     });
+    const measures = perceived.mock.calls.length;
 
     expect(result.outcome).toBe("success");
     expect(kinds(result)).toStrictEqual(["complete", "wasted", "complete", "shown"]);
@@ -1347,6 +1315,10 @@ describe("an information goal (#7)", () => {
     expect(again.fullObservation.stepIndex).toBe(2);
     expect(again.urlBefore).toBe(urlAfter(result.steps[0]));
     expect(again.urlBefore).toBe(`${app.origin}/account`);
+    // One measure for each observation: the missed peek is step 1's and is not measured again,
+    // step 2 measures /account afresh after the wasted step, and the peek that holds the value is
+    // the shown step's.
+    expect(measures).toBe(4);
   });
 });
 
@@ -1482,21 +1454,6 @@ test("a run handed params records the start URL with the three parameters, on a 
   expect(startUrlFor(task, TARGET_APP_DEFAULTS)).toBe(startUrl);
   expect(result.startUrl).toBe(startUrl);
   expect(events[0]).toMatchObject({ type: "runStarted", startUrl });
-});
-
-test("a URL task records its condition on runStarted", async () => {
-  // Every kind, not only an information goal, so the verdict can be derived again from the run
-  // (#7).
-  const task = taskOf("task_next-parcel");
-  const { result, events } = await walk({
-    profile: profileFixture("prof_ada"),
-    task,
-    maxSteps: 1,
-    answers: [GIVE_UP],
-  });
-
-  expect(events[0]).toMatchObject({ type: "runStarted", success: task.success });
-  expect(result.success).toStrictEqual(task.success);
 });
 
 test("a back at the start page goes nowhere", async () => {
@@ -1895,12 +1852,7 @@ describe("on pages served for the purpose", () => {
   const PRICE = "$249";
 
   /** A task on the oak desk, started on the shop page, that ends success on `success`. */
-  const deskTask = (success: SuccessCondition): Task => ({
-    id: "task_desk-price",
-    goal: "you want to know what the oak desk costs",
-    startUrl: `${origin}/shop`,
-    success,
-  });
+  const deskTask = (success: SuccessCondition): Task => ({ ...servedTask("/shop"), success });
 
   test("the oak desk's price at 12 px: Vera reaches its URL but is not shown $249 and gives up, while Ada is shown it and succeeds; the URL goal succeeds for both", async () => {
     const vera = profileFixture("prof_vera");

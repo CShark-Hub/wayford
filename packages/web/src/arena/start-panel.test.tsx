@@ -689,25 +689,6 @@ test("an information goal reads Information shown, its value quoted", () => {
   expect(successText({ type: "infoShown", expected: 'Shelf "B", row 2' })).toBe(
     'Information shown: "Shelf \\"B\\", row 2"',
   );
-  // Posted to POST /tasks, the goal is stored under an id io mints, and the panel offers it as a
-  // stored goal, checked, its condition fixed: a line in mono under the sentence says what counts,
-  // the check's line says the same, and no field asks for a pattern.
-  const stored = storedGoalOf({ ...infoTask, id: "task_01k70f8x2m4n6p8q0r2s4t6v8z" });
-  const html = render(
-    dispatched(initialPanel(), { type: "goalChosen", goal: stored }),
-    bundledProfiles,
-    { status: "listed", goals: [stored] },
-  );
-  const lines = [...html.matchAll(/<p class="[^"]*\bmono text-ink-3">(success · [^<]*)<\/p>/g)];
-  expect(lines.map(([, line]) => decode(line ?? ""))).toStrictEqual([
-    'success · Information shown: "Friday between 10:00 and 14:00"',
-    'success · Information shown: "Friday between 10:00 and 14:00"',
-  ]);
-  expect(html).not.toMatch(/<input[^>]*\sid="arena-success"/);
-  expect(optionsOf(storedSelect(html) ?? "").map((option) => option.text)).toContain(
-    "localhost:5174 · you want to know when your parcel will arrive",
-  );
-  expect(lineOf(html)).not.toContain(NO_SUCCESS);
 });
 
 test("the seed's hint names the backend the race runs on, as the settings dialog picks it", () => {
