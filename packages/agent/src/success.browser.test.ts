@@ -130,6 +130,12 @@ test("checkSuccessCondition passes a selectorPresent condition: only a page can 
   expect(() => checkSuccessCondition({ type: "selectorPresent", selector: "p[" })).not.toThrow();
 });
 
+test("checkSuccessCondition passes an infoShown condition: only the persona's filtered observation can tell", () => {
+  // Its schema holds its rules, and whether it holds is the Actor loop's to read (#7).
+  const condition: SuccessCondition = { type: "infoShown", expected: "$249" };
+  expect(() => checkSuccessCondition(condition)).not.toThrow();
+});
+
 describe("watchSuccess", () => {
   test("urlMatches decides on the URL it is given, the one the step stores", async () => {
     await withPage(async (page, context) => {

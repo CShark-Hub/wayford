@@ -75,7 +75,7 @@ Each step of a run goes round the loop once:
 1. **Measure.** The collector runs in the page and measures every control and text block: a stable key, its role and name, its box, its computed font size and its contrast against the effective background. The result is a `PageMeasurement` with no decision in it.
 2. **Filter.** `perceive(measurement, profile, seed)` applies the persona's rules in a fixed order and returns the step's observation. It is pure and browser-safe, so the Actor, the Lens and the sweep all call the same function.
 3. **Decide.** The Actor reads the filtered observation as text and picks an action. Its prompt is word for word the same for every persona, and a test fails if the prompt template describes a persona. The Actor has two backends: an LLM (the default) or Jev, a decision model that returns a probability per option, from which the action is drawn with the run seed ([ADR 0001](adr/0001-jev-actor-backend.md)).
-4. **Act.** Behaviour rules may change the action (a click becomes a double click), each roll logged with its value. Playwright performs it, and the step is stored with its screenshot, observation, action and timestamp.
+4. **Act.** Behaviour rules may change the action (a click becomes a double click), each roll logged with its value. Playwright performs it, and the step is stored with its screenshot, observation, action and timestamp. A goal that asks for information, not a page, is then checked on the page the action left: the run succeeds when a visible element of that page's filtered observation holds the expected text ([ADR 0006](adr/0006-information-shown.md)).
 
 Around the loop:
 

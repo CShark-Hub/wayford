@@ -41,12 +41,17 @@ export type PathStep = z.infer<typeof PathStep>;
 
 /**
  * Every action an attempt ran, in order, and where the last one landed. A
- * wasted step ran nothing, so it is no step of a path.
+ * wasted step ran nothing, so it is no step of a path, and nor is the step an
+ * information goal ends on (`ShownRunStep`, #7).
  */
 export const ScoutPath = z
   .object({
     steps: z.array(PathStep).min(1),
-    /** The last step's `urlAfter`: the page the goal was met on. */
+    /**
+     * The page the goal was met on: the last step's `urlAfter`, or on an
+     * information goal its shown step's `urlBefore`, the page the last action
+     * left.
+     */
     reachedUrl: z.url(),
   })
   .strict();

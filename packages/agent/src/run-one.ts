@@ -173,6 +173,7 @@ function summary(result: RunResult, failure: string | undefined): string {
   const lines = [
     "",
     `outcome  ${result.outcome}${failure === undefined ? "" : `: ${failure}`}`,
+    ...shownLines(result),
     `steps    ${result.steps.length}`,
     `time     ${result.simulatedMs === undefined ? "—" : seconds(result.simulatedMs)} simulated`,
     `         ${seconds(result.durationMs)} wall`,
@@ -182,6 +183,20 @@ function summary(result: RunResult, failure: string | undefined): string {
   if (result.videoPath !== undefined) lines.push(`video    ${join(runDir, result.videoPath)}`);
   if (result.tracePath !== undefined) lines.push(`trace    ${join(runDir, result.tracePath)}`);
   return lines.join("\n");
+}
+
+/**
+ * Where a run that ended on information shown (#7) was shown its goal's value, as run detail names
+ * the element: `shown    e9 listitem "1 parcel in transit, …"`. Its step's own line counts the
+ * page's elements alone, so without this the printout would not say what the run succeeded on.
+ * Nothing for any other run.
+ */
+function shownLines(result: RunResult): string[] {
+  const last = result.steps.at(-1);
+  if (last === undefined || !("infoShown" in last)) return [];
+  const element = last.fullObservation.elements.find((e) => e.ref === last.infoShown);
+  const named = element === undefined ? "" : ` ${element.role} ${JSON.stringify(element.name)}`;
+  return [`shown    ${last.infoShown}${named}`];
 }
 
 /** The run, and its exit code: 0 when it finished, 1 when it failed. */

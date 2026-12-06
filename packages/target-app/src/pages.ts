@@ -20,27 +20,42 @@ export const PAGES: readonly Page[] = [
 ];
 
 export interface Goal {
-  id: "easy" | "hard";
+  id: "easy" | "hard" | "arrival";
   /** Documentation only: the goal sentence from the contract, mirrored in core `tasks.json`. */
   sentence: string;
-  /** Playwright glob for `urlMatches`. */
-  pattern: string;
+  /**
+   * What meets it, as core `tasks.json` writes it: a page whose URL matches a Playwright glob, or a
+   * value the persona is shown (#7), which the Actor loop checks on what the persona was shown of
+   * each page an action left. The target app imports nothing from the workspace, so it spells both
+   * kinds here.
+   */
+  success: { type: "urlMatches"; pattern: string } | { type: "infoShown"; expected: string };
+  /** The page that holds the goal: the one a URL goal reaches, or the one that shows the value. */
   path: string;
 }
 
-/** A copy of the two tasks in core `tasks.json`, easy first. `goals.test.ts` keeps them equal. */
+/**
+ * A copy of the tasks in core `tasks.json`, in its order: the two URL goals, easy first, then the
+ * information goal. `goals.test.ts` keeps them equal.
+ */
 export const GOALS: readonly Goal[] = [
   {
     id: "easy",
     sentence: "you want to know where your next parcel is going",
-    pattern: "**/account/address",
+    success: { type: "urlMatches", pattern: "**/account/address" },
     path: "/account/address",
   },
   {
     id: "hard",
     sentence: "you want to see what you ordered three months ago",
-    pattern: "**/deliveries/archive",
+    success: { type: "urlMatches", pattern: "**/deliveries/archive" },
     path: "/deliveries/archive",
+  },
+  {
+    id: "arrival",
+    sentence: "you want to know when your parcel will arrive",
+    success: { type: "infoShown", expected: "Friday between 10:00 and 14:00" },
+    path: "/deliveries",
   },
 ];
 

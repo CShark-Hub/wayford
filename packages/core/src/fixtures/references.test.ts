@@ -20,6 +20,8 @@ import type { Finding } from "../finding.js";
 import type { RunResult } from "../run.js";
 import {
   findingFixtures,
+  infoRunEventFixtures,
+  infoRunResultFixture,
   profileFixtures,
   runEventFixtures,
   runResultFixture,
@@ -31,9 +33,10 @@ import {
 // The checks
 // ---------------------------------------------------------------------------
 
-/** Every run a fixture stores, by id. The event stream folds to the same run (`run.test.ts`). */
+/** Every run a fixture stores, by id. Each event stream folds to its run (`run.test.ts`). */
 const STORED_RUNS: ReadonlyMap<string, RunResult> = new Map([
   [runResultFixture.id, runResultFixture],
+  [infoRunResultFixture.id, infoRunResultFixture],
 ]);
 
 /**
@@ -141,11 +144,17 @@ function unmeasuredRatios(
 
 const started = runEventFixtures[0];
 if (started?.type !== "runStarted") throw new Error("the fixture stream must open with runStarted");
+const infoStarted = infoRunEventFixtures[0];
+if (infoStarted?.type !== "runStarted") {
+  throw new Error("the info fixture stream must open with runStarted");
+}
 
 describe("references between the fixtures", () => {
   test.each([
     { name: "run-result.json", run: runResultFixture },
     { name: "run-events.json", run: started },
+    { name: "run-result-info.json", run: infoRunResultFixture },
+    { name: "run-events-info.json", run: infoStarted },
     ...sweepFixtures.map((sweep) => ({ name: `sweeps.json ${sweep.id}`, run: sweep })),
   ])("$name names a task and a profile that exist", ({ run }) => {
     expect(unknownIds(run)).toEqual([]);

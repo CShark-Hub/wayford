@@ -3,12 +3,16 @@ import type { Action, ActorResponse } from "./action.js";
 import { WayfordError } from "./error.js";
 import {
   decisionRecordFixture,
+  infoRunEventFixtures,
+  infoRunResultFixture,
   observationFixture,
   profileFixture,
   runEventFixtures,
   runResultFixture,
+  taskFixture,
   taskFixtures,
 } from "./fixtures/index.js";
+import { type FullObservation, type ObservedElement, toActorObservation } from "./observation.js";
 import {
   CompleteRunStep,
   DecisionRecord,
@@ -27,11 +31,14 @@ import {
   RunResult,
   RunStep,
   runResultFromEvents,
+  type ShownRunStep,
+  type WastedRunStep,
 } from "./run.js";
+import { infoShownIn, type SuccessCondition } from "./task.js";
 
 /** A step the test knows is complete, narrowed so its audit fields typecheck. */
 function completeStep(step: RunStep | undefined, what: string): CompleteRunStep {
-  if (!step || "incomplete" in step || "wasted" in step)
+  if (!step || "incomplete" in step || "wasted" in step || "infoShown" in step)
     throw new Error(`${what} must be complete`);
   return step;
 }
@@ -40,6 +47,8 @@ describe("RunResult and RunEvent schemas", () => {
   test("the fixtures validate", () => {
     expect(RunResult.safeParse(runResultFixture).success).toBe(true);
     expect(RunEvent.array().safeParse(runEventFixtures).success).toBe(true);
+    expect(RunResult.safeParse(infoRunResultFixture).success).toBe(true);
+    expect(RunEvent.array().safeParse(infoRunEventFixtures).success).toBe(true);
   });
 
   test("RunEvent is a closed union: an unknown type is rejected", () => {
@@ -479,6 +488,7 @@ describe("behaviour dice audit", () => {
     const vera = profileFixture("prof_vera");
     for (const step of runResultFixture.steps) {
       if ("incomplete" in step) throw new Error("the fixture run has no incomplete step");
+      if ("infoShown" in step) throw new Error("the fixture run has no shown step");
       // A wasted step rolls nothing: no action was performed.
       if ("wasted" in step) continue;
       const b1 = step.dice.filter((d) => d.rule === "B1");
@@ -667,6 +677,7 @@ describe("step times and cost", () => {
   test("a step's cost is its actionPlanned's, or its stepWasted's", () => {
     const { steps } = runResultFromEvents(runEventFixtures);
     for (const step of steps) {
+      if ("infoShown" in step) throw new Error("the fixture run has no shown step");
       const type = "wasted" in step ? "stepWasted" : "actionPlanned";
       const source = runEventFixtures.find(
         (e) => e.type === type && e.stepIndex === step.stepIndex,
@@ -677,12 +688,15 @@ describe("step times and cost", () => {
       expect(step.cost).toEqual(source.cost);
     }
     // The five costs differ, so a step carrying another step's cost fails too.
-    expect(new Set(steps.map((s) => JSON.stringify(s.cost))).size).toBe(steps.length);
+    const costs = steps.map((s) => JSON.stringify("cost" in s ? s.cost : undefined));
+    expect(new Set(costs).size).toBe(steps.length);
   });
 
   test("a stored step needs ISO start and end times, and a complete step its cost", () => {
     const step = runResultFixture.steps[0];
-    if (!step || "incomplete" in step) throw new Error("fixture step 0 must be complete");
+    if (!step || "incomplete" in step || "infoShown" in step) {
+      throw new Error("fixture step 0 must be complete");
+    }
     for (const key of ["startedAt", "endedAt", "cost"] as const) {
       const { [key]: _dropped, ...without } = step;
       expect(RunStep.safeParse(without).success, key).toBe(false);
@@ -708,7 +722,10 @@ describe("step times and cost", () => {
     // run stopped in before planning its action are billed in the run's total
     // only, so a real run's total can exceed the sum of its steps.
     const sum = (key: keyof RunResult["cost"]) =>
-      runResultFixture.steps.reduce((total, step) => total + (step.cost?.[key] ?? 0), 0);
+      runResultFixture.steps.reduce(
+        (total, step) => total + ("cost" in step ? (step.cost?.[key] ?? 0) : 0),
+        0,
+      );
     expect(sum("tokensIn")).toBe(runResultFixture.cost.tokensIn);
     expect(sum("tokensOut")).toBe(runResultFixture.cost.tokensOut);
     expect(sum("usd")).toBeCloseTo(runResultFixture.cost.usd, 10);
@@ -965,7 +982,7 @@ describe("a wasted step (issue #114)", () => {
     ...stepEvents(2),
     endAt(2, "gave_up"),
   ];
-  const wastedStep = (): RunStep => {
+  const wastedStep = (): WastedRunStep => {
     const step = runResultFromEvents(carriedOn()).steps[1];
     if (!step || !("wasted" in step)) throw new Error("step 1 must be wasted");
     return step;
@@ -995,7 +1012,7 @@ describe("a wasted step (issue #114)", () => {
     const step = wastedStep();
     expect(RunStep.safeParse(step).success).toBe(true);
     const planned = runResultFixture.steps[1];
-    if (!planned || "incomplete" in planned || "wasted" in planned) {
+    if (!planned || "incomplete" in planned || "wasted" in planned || "infoShown" in planned) {
       throw new Error("fixture step 1 must be complete");
     }
     for (const extra of [
@@ -1525,5 +1542,374 @@ describe("the limit and the step cap (issue #196)", () => {
     // The cap of six never came, so the clock ended the run, not the cap.
     expect(() => runResultFromEvents(ranOut(6, "steps"))).toThrow(/not its cap of 6/);
     expect(runResultFromEvents(ranOut(6, "clock")).limit).toBe("clock");
+  });
+});
+
+describe("the step an information goal ends on (#7)", () => {
+  // Fixture step 0 clicks Deliveries. On the /deliveries page that click leaves, Quillmere draws
+  // the parcel's arrival, so a run checked against it is shown the information there.
+  const started = runEventFixtures[0];
+  if (started?.type !== "runStarted")
+    throw new Error("the fixture stream must open with runStarted");
+  // As a run recorded before #7 opens: with no condition. The runs below set their own.
+  const { success: _success, ...bareStart } = started;
+  const runId = started.runId;
+  const expected = "Friday between 10:00 and 14:00";
+  const checkedOn = (value = expected): RunEvent => ({
+    ...bareStart,
+    success: { type: "infoShown", expected: value },
+  });
+  const urlGoal: SuccessCondition = { type: "urlMatches", pattern: "**/deliveries" };
+  const stepEvents = (i: number) =>
+    runEventFixtures.filter(
+      (e) =>
+        e.stepIndex === i &&
+        e.type !== "runStarted" &&
+        e.type !== "runFinished" &&
+        e.type !== "runFailed",
+    );
+  /** The arrival sentence as Quillmere draws it: the element the info fixture's run was shown. */
+  const arrival = infoRunResultFixture.steps
+    .at(-1)
+    ?.fullObservation.elements.find((element) => element.ref === "e7");
+  if (arrival === undefined) throw new Error("the info fixture's run must be shown the arrival");
+  /** The observation fixture's /deliveries page as step `stepIndex`, `added` after its elements. */
+  const deliveries = (
+    stepIndex: number,
+    added: ObservedElement[] = [arrival],
+  ): FullObservation => ({
+    ...observationFixture,
+    stepIndex,
+    elements: [...observationFixture.elements, ...added],
+  });
+  const at = (second: number) => `2026-09-22T10:00:${String(second).padStart(2, "0")}.000Z`;
+  const cost = { tokensIn: 1200, tokensOut: 220, usd: 0.0035 };
+  const observedAt = (stepIndex: number, observation: FullObservation): RunEvent => ({
+    type: "stepObserved",
+    runId,
+    stepIndex,
+    timestamp: at(1 + 3 * stepIndex),
+    observation,
+  });
+  /** Step `stepIndex` plans `action` and performs it, landing on `urlAfter`. */
+  const actedAt = (stepIndex: number, action: Action, urlAfter: string): RunEvent[] => [
+    {
+      type: "actionPlanned",
+      runId,
+      stepIndex,
+      timestamp: at(2 + 3 * stepIndex),
+      proposedAction: action,
+      performedAction: action,
+      dice: [],
+      cost,
+      simulatedMs: 2700,
+    },
+    { type: "actionPerformed", runId, stepIndex, timestamp: at(3 + 3 * stepIndex), urlAfter },
+  ];
+  /** Step `stepIndex` wasted: its one answer names a ref no page here shows. */
+  const wastedAt = (stepIndex: number): RunEvent => ({
+    type: "stepWasted",
+    runId,
+    stepIndex,
+    timestamp: at(3 + 3 * stepIndex),
+    rejected: [
+      { narration: "The tracking link should be next.", action: { type: "click", ref: "e9" } },
+    ],
+    cost,
+    simulatedMs: 2700,
+  });
+  const endAt = (stepIndex: number, outcome: RunOutcome): RunEvent => {
+    const ending = { runId, stepIndex, timestamp: at(10), durationMs: 10000, cost };
+    return outcome === "error"
+      ? { ...ending, type: "runFailed", error: "the browser context would not close" }
+      : { ...ending, type: "runFinished", outcome };
+  };
+  /** Step 0 clicks Deliveries, and step 1 is shown `value` on `page`, the page that click left. */
+  const shownRun = (value = expected, page = deliveries(1)): RunEvent[] => [
+    checkedOn(value),
+    ...stepEvents(0),
+    observedAt(1, page),
+    endAt(1, "success"),
+  ];
+  /** A step the test knows is a shown step, narrowed so its element typechecks. */
+  const shownStep = (step: RunStep | undefined, what: string): ShownRunStep => {
+    if (!step || !("infoShown" in step)) throw new Error(`${what} must be a shown step`);
+    return step;
+  };
+  /** Every message `RunResult` refuses `record` with: none when it parses. */
+  const messagesOf = (record: object): string[] => {
+    const parsed = RunResult.safeParse(record);
+    return parsed.success ? [] : parsed.error.issues.map((issue) => issue.message);
+  };
+
+  test("runStarted and RunResult take success, and a record without it still parses", () => {
+    const infoGoal: SuccessCondition = { type: "infoShown", expected };
+    const { success: _resultSuccess, ...bareResult } = runResultFixture;
+    for (const success of [infoGoal, urlGoal]) {
+      expect(RunEvent.safeParse({ ...bareStart, success }).success).toBe(true);
+      expect(RunResult.safeParse({ ...bareResult, success }).success).toBe(true);
+    }
+    // The condition is held to its own schema: a blank value, a letterless one, an unknown kind.
+    for (const success of [
+      { type: "infoShown", expected: " " },
+      { type: "infoShown", expected: "$" },
+      { type: "answerGiven", expected },
+    ]) {
+      expect(RunEvent.safeParse({ ...bareStart, success }).success).toBe(false);
+      expect(RunResult.safeParse({ ...bareResult, success }).success).toBe(false);
+    }
+    // A run recorded before #7 carries none.
+    expect(RunEvent.safeParse(bareStart).success).toBe(true);
+    expect(RunResult.safeParse(bareResult).success).toBe(true);
+    // The fold copies it from runStarted, and leaves the key out when runStarted has none.
+    const rest = runEventFixtures.slice(1);
+    const checked = runResultFromEvents([{ ...bareStart, success: urlGoal }, ...rest]);
+    expect(checked.success).toEqual(urlGoal);
+    expect(runResultFromEvents([bareStart, ...rest])).not.toHaveProperty("success");
+  });
+
+  test("a shown step parses as the last step of a success under an infoShown condition after a complete step, and each break is refused with its message", () => {
+    const run = runResultFromEvents(shownRun());
+    expect(RunResult.safeParse(run).success).toBe(true);
+    const landed = completeStep(run.steps[0], "step 0");
+    const shown = shownStep(run.steps[1], "step 1");
+    const wasted = runResultFixture.steps[3];
+    if (!wasted || !("wasted" in wasted)) throw new Error("fixture step 3 must be wasted");
+    const { success: _success, ...unchecked } = run;
+    const outcomes = ["gave_up", "budget_exceeded", "error", "cancelled"] as const;
+    const breaks: [what: string, record: object, message: string][] = [
+      [
+        "not last",
+        { ...run, steps: [landed, shown, { ...landed, stepIndex: 2 }] },
+        "step 1 shows the information but is not the last step",
+      ],
+      [
+        "after a wasted step",
+        { ...run, steps: [landed, { ...wasted, stepIndex: 1 }, { ...shown, stepIndex: 2 }] },
+        "step 2 shows the information but does not follow a step whose action landed",
+      ],
+      [
+        "first",
+        { ...run, steps: [{ ...shown, stepIndex: 0 }] },
+        "step 0 shows the information but does not follow a step whose action landed",
+      ],
+      ...outcomes.map((outcome): [string, object, string] => [
+        `ended ${outcome}`,
+        { ...run, outcome },
+        `step 1 shows the information but the run ended ${outcome}; only a success ends on the step that showed it`,
+      ]),
+      [
+        "a URL condition",
+        { ...run, success: urlGoal },
+        "step 1 shows the information but the run was checked against urlMatches; only an infoShown condition ends on a shown step",
+      ],
+      [
+        "no condition",
+        unchecked,
+        "step 1 shows the information but the run recorded no condition; only an infoShown condition ends on a shown step",
+      ],
+      [
+        "a ref its observation lacks",
+        { ...run, steps: [landed, { ...shown, infoShown: "e9" }] },
+        "step 1 shows the information in e9, a ref its observation lacks",
+      ],
+    ];
+    for (const [what, record, message] of breaks) {
+      expect(messagesOf(record), what).toContain(message);
+    }
+    const lacking = RunResult.safeParse({ ...run, steps: [landed, { ...shown, infoShown: "e9" }] });
+    expect(lacking.error?.issues.map((issue) => issue.path)).toEqual([["steps", 1, "infoShown"]]);
+    // Structure only: a ref its observation has parses, whatever its element says. Which element
+    // holds the value is the fold's to derive, as a wasted step's refs are its to check.
+    const degraded = { ...run, steps: [landed, { ...shown, infoShown: "e6" }] };
+    expect(messagesOf(degraded)).toEqual([]);
+  });
+
+  test("a success under an infoShown condition that ends on a complete step is refused", () => {
+    const run = runResultFromEvents(shownRun());
+    const message =
+      "a success on an infoShown condition ends on the step that showed the information";
+    expect(messagesOf({ ...run, steps: run.steps.slice(0, 1) })).toEqual([message]);
+    expect(messagesOf({ ...run, steps: [] })).toEqual([message]);
+    // A URL goal's success ends on the action that landed, as before.
+    expect(messagesOf({ ...run, success: urlGoal, steps: run.steps.slice(0, 1) })).toEqual([]);
+    // The fold refuses the stream too: the run says it succeeded, and no page showed the value.
+    const landedOnly = [checkedOn(), ...stepEvents(0), endAt(0, "success")];
+    expect(() => runResultFromEvents(landedOnly)).toThrow(message);
+  });
+
+  test("the cap allows maxSteps + 1 steps when the last is shown, and limit steps still needs exactly maxSteps", () => {
+    const run = runResultFromEvents(shownRun());
+    const [landed, shown] = run.steps;
+    if (!landed || !shown) throw new Error("the shown run has two steps");
+    // One click, the last the cap allows, then the step that showed the information.
+    expect(messagesOf({ ...run, maxSteps: 1 })).toEqual([]);
+    // Only the shown step stands past the cap: a second click does not.
+    const twice = [landed, { ...landed, stepIndex: 1 }, { ...shown, stepIndex: 2 }];
+    expect(messagesOf({ ...run, maxSteps: 1, steps: twice })).toEqual([
+      "the run has 3 steps, more than its cap of 1 and the shown step past it",
+    ]);
+    // The cap ends a run budget_exceeded, which never ends on a shown step: it counts every step.
+    const capped = { ...run, outcome: "budget_exceeded", limit: "steps", maxSteps: 1 };
+    expect(messagesOf(capped)).toContain(
+      "the step cap ended the run, but it has 2 steps, not its cap of 1",
+    );
+    expect(messagesOf({ ...capped, steps: [landed] })).toEqual([]);
+  });
+
+  test("the fold derives the shown step's element from its observation and the run's condition", () => {
+    const elementOf = (events: RunEvent[]) =>
+      shownStep(runResultFromEvents(events).steps.at(-1), "the last step").infoShown;
+    expect(elementOf(shownRun())).toBe("e7");
+    // Another value on the same page: the heading holds it.
+    expect(elementOf(shownRun("Your deliveries"))).toBe("e5");
+    // So the record alone names it again: the stored observation and the stored condition.
+    const run = runResultFromEvents(shownRun());
+    expect(run.success).toEqual({ type: "infoShown", expected });
+    const step = shownStep(run.steps.at(-1), "the last step");
+    if (run.success?.type !== "infoShown") throw new Error("the record keeps its condition");
+    const again = infoShownIn(toActorObservation(step.fullObservation), run.success.expected);
+    expect(again).toBe(step.infoShown);
+  });
+
+  test("the fold refuses a run that went on from a page an action left that already showed the value", () => {
+    const message =
+      "step 1 went on from a page that already showed the information in e7; the run ends on the first page an action leaves that shows it";
+    const deliveriesUrl = "http://localhost:5174/deliveries";
+    const shownAndLeft = [checkedOn(), ...stepEvents(0), observedAt(1, deliveries(1))];
+    // Shown the arrival on the page step 0's click left, the run planned an action there anyway.
+    const planned = [...shownAndLeft, ...actedAt(1, { type: "giveUp" }, deliveriesUrl)];
+    expect(() => runResultFromEvents([...planned, endAt(1, "gave_up")])).toThrow(message);
+    // Or wasted the step there.
+    expect(() =>
+      runResultFromEvents([...shownAndLeft, wastedAt(1), endAt(1, "budget_exceeded")]),
+    ).toThrow(message);
+    // A run that failed is held to it too: it planned on that page before it fell over.
+    const cut = [...shownAndLeft, ...actedAt(1, { type: "giveUp" }, deliveriesUrl).slice(0, 1)];
+    expect(() => runResultFromEvents([...cut, endAt(1, "error")])).toThrow(message);
+
+    // On a page that does not show the value, or for a goal of another kind, the run went on.
+    const ran = [
+      [...planned, endAt(1, "gave_up")],
+      [...shownAndLeft, wastedAt(1), endAt(1, "budget_exceeded")],
+    ];
+    const unshown = (events: RunEvent[]) =>
+      events.map((e) =>
+        e.type === "stepObserved" && e.stepIndex === 1 ? observedAt(1, deliveries(1, [])) : e,
+      );
+    for (const events of ran) {
+      expect(() => runResultFromEvents(unshown(events))).not.toThrow();
+      const urlRun = [{ ...bareStart, success: urlGoal }, ...events.slice(1)];
+      expect(() => runResultFromEvents(urlRun)).not.toThrow();
+    }
+  });
+
+  test("the fold refuses a shown step whose observation shows no element holding it", () => {
+    const message = `step 1 ended the run on information shown, but no visible element of its observation holds "${expected}"`;
+    // A page that does not say it. Which elements count, visible ones only, is `infoShownIn`'s,
+    // and the fold reads it on the projection.
+    expect(() => runResultFromEvents(shownRun(expected, deliveries(1, [])))).toThrow(message);
+  });
+
+  test("a success whose close then failed folds to an error run that ends on an unchecked incomplete step", () => {
+    // The loop emitted the shown step's observation and then failed to close the run. A listener
+    // that threw on that stepObserved leaves the same stream.
+    const run = runResultFromEvents([
+      checkedOn(),
+      ...stepEvents(0),
+      observedAt(1, deliveries(1)),
+      endAt(1, "error"),
+    ]);
+    expect(run.outcome).toBe("error");
+    const last = run.steps.at(-1);
+    if (!last || !("incomplete" in last)) throw new Error("step 1 must be incomplete");
+    expect(last).not.toHaveProperty("infoShown");
+    expect(last.proposedAction).toBeUndefined();
+    // Its page holds the value, and the fold neither names an element nor throws.
+    expect(infoShownIn(toActorObservation(last.fullObservation), expected)).toBe("e7");
+  });
+
+  test("step 0's observation holding the value is not checked, nor one after a wasted step", () => {
+    // The run starts on a page that already shows the value. No action left it, so the run goes
+    // on from it, and succeeds on the page its first click leaves.
+    const startShown = stepEvents(0).map((e) =>
+      e.type === "stepObserved" ? observedAt(0, deliveries(0)) : e,
+    );
+    const fromStart = [
+      checkedOn(),
+      ...startShown,
+      observedAt(1, deliveries(1)),
+      endAt(1, "success"),
+    ];
+    expect(shownStep(runResultFromEvents(fromStart).steps.at(-1), "step 1").infoShown).toBe("e7");
+    // A wasted step lands no action, so the page the run observes after it is not checked either.
+    const afterWasted = [
+      checkedOn(),
+      ...stepEvents(0),
+      observedAt(1, deliveries(1, [])),
+      wastedAt(1),
+      observedAt(2, deliveries(2)),
+      ...actedAt(2, { type: "click", ref: "e1" }, "http://localhost:5174/"),
+      endAt(2, "budget_exceeded"),
+    ];
+    expect(runResultFromEvents(afterWasted).outcome).toBe("budget_exceeded");
+  });
+
+  test('the shown step\'s narration is "" and it adds no simulated time', () => {
+    const run = runResultFromEvents(shownRun());
+    const landed = completeStep(run.steps[0], "step 0");
+    const shown = shownStep(run.steps[1], "step 1");
+    expect(shown.narration).toBe("");
+    expect(shown).not.toHaveProperty("simulatedMs");
+    expect(shown).not.toHaveProperty("screenshotPath");
+    expect(run.simulatedMs).toBe(landed.simulatedMs);
+    // It starts when its observation was ready and ends with the run, as an incomplete step does.
+    expect(shown.startedAt).toBe(at(4));
+    expect(shown.endedAt).toBe(at(10));
+    // No model was asked and no action ran: the schema takes none of another step's fields.
+    for (const extra of [
+      { narration: "There it is: Friday." },
+      { simulatedMs: 0 },
+      { screenshotPath: "runs/run_vera-hard-1/step-1.png" },
+      { urlAfter: "http://localhost:5174/deliveries" },
+      { cost: landed.cost },
+      { proposedAction: landed.proposedAction },
+      { incomplete: true },
+      { wasted: true },
+    ]) {
+      expect(RunStep.safeParse({ ...shown, ...extra }).success, Object.keys(extra)[0]).toBe(false);
+    }
+    expect(RunStep.safeParse({ ...shown, infoShown: "the arrival" }).success).toBe(false);
+    expect(RunStep.safeParse(shown).success).toBe(true);
+  });
+
+  test("the info fixture's events fold to its result", () => {
+    expect(runResultFromEvents(infoRunEventFixtures)).toEqual(infoRunResultFixture);
+    // Step 0 clicks Deliveries, and step 1 is the page that click left, which shows the arrival.
+    expect(infoRunResultFixture.steps).toHaveLength(2);
+    const [first, second] = infoRunResultFixture.steps;
+    const landed = completeStep(first, "info step 0");
+    const shown = shownStep(second, "info step 1");
+    expect(shown.urlBefore).toBe(landed.urlAfter);
+    expect(shown.infoShown).toBe("e7");
+    // The one model call was step 0's.
+    expect(infoRunResultFixture.cost).toEqual(landed.cost);
+  });
+
+  test("each fixture run's success is its task's", () => {
+    const infoStarted = infoRunEventFixtures[0];
+    if (infoStarted?.type !== "runStarted") {
+      throw new Error("the info fixture stream must open with runStarted");
+    }
+    const runs = [
+      { name: "run-events.json", run: started },
+      { name: "run-result.json", run: runResultFixture },
+      { name: "run-events-info.json", run: infoStarted },
+      { name: "run-result-info.json", run: infoRunResultFixture },
+    ];
+    for (const { name, run } of runs) {
+      expect(run.success, name).toBeDefined();
+      expect(run.success, name).toEqual(taskFixture(run.taskId).success);
+    }
   });
 });

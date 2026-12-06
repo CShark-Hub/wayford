@@ -1,5 +1,5 @@
 /**
- * Scout on both target-app goals, run by hand whenever the app changes:
+ * Scout on every target-app goal, run by hand whenever the app changes:
  * `pnpm --filter @wayford/agent scout`. Scout is the real model on the key in the
  * root `.env`, on the `scout` role, and every call is billed. Each task's ground truth goes to the
  * repository's `runs/ground-truth/<task id>.json`, and its attempts' runs to
@@ -9,9 +9,10 @@
  * answers there is reused, a running `pnpm dev` or target-app preview, and a build is served only
  * when nothing does. The dev server is said out loud: `docs/STACK.md` wants a build for seeded runs.
  *
- * Exit 0 when both files are written, whether or not the goals were reached: a goal Scout did not
- * reach is a result. 1 when the setup or a task failed; a failed task is printed and the next one
- * still runs, so a session on a real key is not lost. 2 for a usage error: it takes no arguments.
+ * Exit 0 when every task's file is written, whether or not the goals were reached: a goal Scout did
+ * not reach is a result. 1 when the setup or a task failed; a failed task is printed and the next
+ * one still runs, so a session on a real key is not lost. 2 for a usage error: it takes no
+ * arguments.
  */
 import { join } from "node:path";
 import { taskFixtures } from "@wayford/core/fixtures";

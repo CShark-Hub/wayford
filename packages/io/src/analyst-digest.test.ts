@@ -12,6 +12,7 @@ import {
 import {
   decisionRecordFixture,
   groundTruthFixture,
+  infoRunResultFixture,
   kebabElement,
   measurementFixture,
   observationFixture,
@@ -31,8 +32,11 @@ import { archiveLink, deliveries, FAKE_JEV_MODEL, firstSeed, storedRun } from ".
 const ada = profileFixture("prof_ada");
 const kai = profileFixture("prof_kai");
 const vera = profileFixture("prof_vera");
+const zoya = profileFixture("prof_zoya");
 
 const TASK = taskFixture("task_past-order");
+/** The information goal (#7), which the info run got through on. */
+const INFO_TASK = taskFixture("task_parcel-arrival");
 const SCOUT_RUN = { modelId: "openai/gpt-6-luna", recordedAt: "2026-10-03T12:00:00.000Z" };
 const REACHED: ScoutLine = { status: "reached", steps: 2, ...SCOUT_RUN };
 
@@ -402,6 +406,21 @@ describe("analystCase: the runs", () => {
     );
   });
 
+  test("a shown step's line says no action ran and names the element by ref, role and name", () => {
+    const run = infoRunResultFixture;
+    const text = caseOf([run], { task: INFO_TASK });
+    const arrival = "1 parcel in transit, expected Friday between 10:00 and 14:00.";
+    expect(stepLine(text, run.id, 1)).toBe(
+      `step 1 on /deliveries: no action: the goal's information was shown in e7 listitem ${JSON.stringify(arrival)}`,
+    );
+    // The click before it reads as any action, and the header counts the shown step, as the
+    // record does.
+    expect(stepLine(text, run.id, 0)).toMatch(/^step 0 on \/: click "Deliveries"; narration: /);
+    expect(header(text, run.id)).toBe(
+      "run run_vera-parcel-1: Vera (prof_vera), seed 424242, success, 2 steps, simulated time 4.2 s",
+    );
+  });
+
   test("a Jev step's options, probabilities and confidence never reach the case", () => {
     // The fixture's draw lands on Deliveries, `e3` of the observation fixture.
     const run = withStep(
@@ -646,6 +665,35 @@ describe("analystCase: what the filter cut from a run that did not get through",
     expect(cutLines(caseOf([run], { scoutPath }), "run_vera-cut")).toEqual([
       HEADING,
       `    link "Order archive" on /deliveries, step 0. ${clauseOf(p1, vera)}`,
+    ]);
+  });
+
+  test("the element a run was shown its information in counts as used, so a persona whose filter cut it on that page gets the cut line", () => {
+    // Zoya's 24 px font cut is hard, so P3 cuts the arrival's 17 px list item on every seed.
+    const page = perceived(zoya, 1);
+    const item = page.elements.find((e) => e.role === "listitem");
+    const p3 = item?.decisions.find((d) => d.rule === "P3");
+    if (item === undefined || p3 === undefined) throw new Error("P3 does not cut the list item");
+    expect(item.state).toBe("invisible");
+    // The info run got through on the step that showed it that list item, by the same key.
+    const shown = infoRunResultFixture.steps.at(-1);
+    if (shown === undefined || !("infoShown" in shown)) throw new Error("no shown step");
+    const shownIn = shown.fullObservation.elements.find((e) => e.ref === shown.infoShown);
+    expect(shownIn?.key).toBe(item.key);
+    const run = storedRun({
+      profile: zoya,
+      seed: 1,
+      runId: "run_zoya-cut",
+      steps: [{ observation: page }],
+      task: INFO_TASK,
+    });
+    // No action named the list item, so without the info run nothing used it.
+    expect(cutLines(caseOf([run], { task: INFO_TASK }), "run_zoya-cut")).toEqual([]);
+    expect(
+      cutLines(caseOf([infoRunResultFixture, run], { task: INFO_TASK }), "run_zoya-cut"),
+    ).toEqual([
+      HEADING,
+      `    listitem ${JSON.stringify(item.name)} on /deliveries, step 0. ${clauseOf(p3, zoya)}`,
     ]);
   });
 });

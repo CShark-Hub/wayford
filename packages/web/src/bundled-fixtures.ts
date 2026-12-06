@@ -68,10 +68,10 @@ const taskSources = import.meta.glob<unknown>("@core-fixtures/tasks.json", {
 });
 
 /**
- * `taskFixtures` for the browser: the target app's two goals, easy first, in file order. The
- * arena's goal presets come from it. The target app's `GOALS` is a copy of `tasks.json` in that
- * order (`packages/target-app/README.md`, "Goals"), so a preset is a goal the target app actually
- * has.
+ * `taskFixtures` for the browser: the target app's goals in file order, the easy and the hard goal,
+ * then the information goal (#7). The arena's goal presets are the ones that wait for a URL. The
+ * target app's `GOALS` is a copy of `tasks.json` in that order (`packages/target-app/README.md`,
+ * "Goals"), so a preset is a goal the target app actually has.
  */
 export const bundledTasks: Task[] = single(taskSources, Task.array(), "Task[]");
 

@@ -4,6 +4,10 @@
  * before its first step, arms a watch once the start page has loaded, and asks it after every
  * action (`docs/specs/2026-10-01-s2-03-actor-loop.md`, "success.ts and url-glob.ts").
  *
+ * An `infoShown` goal is the one exception (#7): the browser cannot see what the persona was
+ * shown, so the Actor loop decides it on the filtered observation of the page each action leaves
+ * (`actor-loop.ts`), and its watch here is never met.
+ *
  * URL patterns are url-glob's dialect, Playwright 1.63's. `success.browser.test.ts` checks it
  * against Playwright's own matcher, row for row, so an upgrade that reads a glob otherwise fails
  * there.
@@ -24,10 +28,11 @@ import { globToRegExp } from "./url-glob.js";
  * its cause when it did not compile.
  *
  * A `selectorPresent` condition passes: only a page can tell whether its selector parses, and
- * `met` lets the page's error end the run.
+ * `met` lets the page's error end the run. An `infoShown` condition passes too: its schema holds
+ * its rules, a value with a letter or a digit, and only a page the persona is shown can hold it.
  */
 export function checkSuccessCondition(condition: SuccessCondition): void {
-  if (condition.type === "selectorPresent") return;
+  if (condition.type === "selectorPresent" || condition.type === "infoShown") return;
   checkPattern(condition.type === "urlMatches" ? condition.pattern : condition.urlPattern);
 }
 
@@ -85,6 +90,8 @@ export interface SuccessWatch {
  *   itself included, such as a poll or a lazy fetch, even before the first action. So the pattern
  *   must name a request that only an action sends. A popup's requests reach the context's
  *   listener too.
+ * - `infoShown`: never. The page holds text the persona may not have been shown, so the loop
+ *   checks the value on the filtered observation of the page each action leaves (#7).
  */
 export function watchSuccess(context: BrowserContext, condition: SuccessCondition): SuccessWatch {
   switch (condition.type) {
@@ -116,5 +123,7 @@ export function watchSuccess(context: BrowserContext, condition: SuccessConditio
         },
       };
     }
+    case "infoShown":
+      return { met: async () => false, stop() {} };
   }
 }

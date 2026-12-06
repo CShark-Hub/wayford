@@ -59,15 +59,19 @@ function ready(): PanelState {
   });
 }
 
-test("the presets are tasks.json's goals in file order, labelled by task id: easy then hard", () => {
+test("the presets are the URL tasks of tasks.json, in file order", () => {
+  // A URL pattern is the one kind the panel types, so the presets are the goals that wait for a
+  // page, labelled by task id: easy then hard.
   expect(GOAL_PRESETS).toStrictEqual(
-    bundledTasks.map((task, index) => ({
-      id: task.id,
-      label: ["Easy goal", "Hard goal"][index],
-      sentence: task.goal,
-      startUrl: task.startUrl,
-      success: task.success,
-    })),
+    bundledTasks
+      .filter((task) => task.success.type === "urlMatches")
+      .map((task, index) => ({
+        id: task.id,
+        label: ["Easy goal", "Hard goal"][index],
+        sentence: task.goal,
+        startUrl: task.startUrl,
+        success: task.success,
+      })),
   );
   expect(GOAL_PRESETS.map((preset) => preset.id)).toStrictEqual([
     "task_next-parcel",
@@ -436,7 +440,10 @@ test("storedGoals keeps io's order and leaves a preset's id out", () => {
     storedGoalOf(second),
     storedGoalOf(foreignTask),
   ]);
-  expect(storedGoals(bundledTasks)).toStrictEqual([]);
+  // Only a preset's id is left out. tasks.json's information goal is no preset, so a list that held
+  // it would offer it as a stored goal, its condition fixed. io's lists none: it stores each goal
+  // it checks under an id it mints.
+  expect(storedGoals(bundledTasks).map((goal) => goal.id)).toStrictEqual(["task_parcel-arrival"]);
   expect(storedGoals([])).toStrictEqual([]);
 });
 

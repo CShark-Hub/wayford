@@ -4,7 +4,11 @@ import {
   type IncompleteRunStep,
   RunResult,
 } from "@wayford/core";
-import { decisionRecordFixture, runResultFixture } from "@wayford/core/fixtures";
+import {
+  decisionRecordFixture,
+  infoRunResultFixture,
+  runResultFixture,
+} from "@wayford/core/fixtures";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { screenshotUrl } from "../api/runs.js";
@@ -45,7 +49,7 @@ function replay(stepIndex: number, run: RunResult = runResultFixture): string {
 /** The fixture run's step with this `stepIndex`, which must be one whose action landed. */
 function completeStep(stepIndex: number): CompleteRunStep {
   const step = fixtureStep(stepIndex);
-  if ("wasted" in step || "incomplete" in step) {
+  if ("wasted" in step || "incomplete" in step || "infoShown" in step) {
     throw new Error(`the fixture's step ${stepIndex} is not complete`);
   }
   return step;
@@ -135,9 +139,12 @@ function shotsOf(html: string): Omit<Figure, "click">[] {
   return figuresOf(html).map(({ click: _, ...figure }) => figure);
 }
 
-/** Each line of the model's text: its number, its text, whether it is marked, and its mark. */
-function modelLines(html: string) {
-  const list = sectionOf(html, "What the model read").match(/<ol(?:\s[^>]*)?>(.*?)<\/ol>/s)?.[1];
+/**
+ * Each line of the model's text, in the section `heading` names: its number, its text, whether it
+ * is marked, and its mark.
+ */
+function modelLines(html: string, heading = "What the model read") {
+  const list = sectionOf(html, heading).match(/<ol(?:\s[^>]*)?>(.*?)<\/ol>/s)?.[1];
   if (list === undefined) throw new Error("no <ol> holds the model's text");
   return [...list.matchAll(/<li((?:\s[^>]*)?)>(.*?)<\/li>/gs)].map((item) => {
     const inner = item[2] ?? "";
@@ -771,6 +778,66 @@ describe("an incomplete last step", () => {
     expect(detailsOf(dice)).toMatchObject({ Proposed: "giveUp", Planned: "giveUp" });
     expect(detailsOf(dice)).not.toHaveProperty("Performed");
     expect(figuresOf(html)[0]?.click).toBeUndefined();
+  });
+});
+
+describe("the step an information goal ended on (#7)", () => {
+  // The info run's step 1: the page step 0's click left showed the arrival, so the loop ended the
+  // run there, asked no model and ran no action.
+  const html = replay(1, infoRunResultFixture);
+  const shown = infoRunResultFixture.steps.find((step) => step.stepIndex === 1);
+  if (shown === undefined) throw new Error("the info run has no step 1");
+  const READ = "What the model would read";
+
+  test("a shown step's After caption says no action ran: the run ended on what this page showed", () => {
+    expect(shotsOf(html)).toEqual([
+      {
+        shot: "observed",
+        hidden: false,
+        src: screenshotUrl(infoRunResultFixture.id, 0),
+        caption: "The page this step observed, as step 0's action left it",
+      },
+      {
+        shot: "after",
+        hidden: true,
+        src: undefined,
+        caption: "No action ran: the run ended on what this page showed",
+      },
+    ]);
+  });
+
+  test("a shown step's Actions say no action ran and no model was asked, and it rolled no dice", () => {
+    const dice = sectionOf(html, "Dice");
+    // The section's text opens with its own heading.
+    expect(lineOf(dice)).toBe(
+      "Dice No action: this page showed the information, so the run ended without asking the model No dice rolled",
+    );
+    expect(rowsOf(dice)).toEqual([]);
+    expect(tabsOf(html)[1]).toEqual({ name: "Dice (0)", selected: false });
+  });
+
+  test("a shown step's model text is headed What the model would read, the stored text with no line marked", () => {
+    expect(h3Texts(html)).toEqual(["Screenshot", "Filtered out", "Dice", NARRATION, READ]);
+    const lines = modelLines(html, READ);
+    expect(lines.map((line) => line.text).join("\n")).toBe(shown.actorObservationText);
+    expect(lines.filter((line) => line.marked)).toEqual([]);
+    // Nor is a click point drawn: no action landed on an element.
+    expect(figuresOf(html).map((figure) => figure.click)).toEqual([undefined, undefined]);
+  });
+
+  test("a shown step's closing note calls the text the prompt the model would have read", () => {
+    // The note closes the section, so the section's text ends with it.
+    expect(lineOf(sectionOf(html, READ))).toMatch(
+      /The page part of the prompt the model would have read, as stored\.$/,
+    );
+    // The step before it asked the model, so its note says the text was the prompt's.
+    expect(lineOf(sectionOf(replay(0, infoRunResultFixture), "What the model read"))).toMatch(
+      /The page part of the prompt, as stored\.$/,
+    );
+  });
+
+  test("a shown step's narration card says No narration, since no model was asked", () => {
+    expect(lineOf(sectionOf(html, NARRATION))).toBe(`${NARRATION} No narration`);
   });
 });
 

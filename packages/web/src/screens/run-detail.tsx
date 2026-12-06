@@ -211,10 +211,24 @@ function Header({ run }: { run: RunResult }) {
 /**
  * What a step did, after its page: the action, naming its target by the role and the real name the
  * observation holds (`click e3 link "Deliveries"`), and where it landed; `wasted: no action ran`;
- * the action a cut-short run planned and that it never landed; or that it planned none.
+ * on the step an information goal ended on (#7), the element that showed the information, named
+ * the same way (`information shown in e7 listitem "…"`), and no page after it, since no action
+ * ran; the action a cut-short run planned and that it never landed; or that it planned none.
  */
 function StepDid({ step }: { step: RunStep }) {
   if ("wasted" in step) return "wasted: no action ran";
+  if ("infoShown" in step) {
+    // `RunResult` holds the ref to an element of the step's own observation. Were it missing, the
+    // caption would name the ref alone, as it names an action whose target the observation lacks.
+    const shown = step.fullObservation.elements.find((element) => element.ref === step.infoShown);
+    return (
+      <>
+        {"information shown in "}
+        <code className="mono text-ink">{step.infoShown}</code>
+        {shown === undefined ? null : ` ${shown.role} "${shown.name}"`}
+      </>
+    );
+  }
   const action = step.performedAction;
   if (action === undefined) return "stopped before an action was planned";
   const target = targetOf(step.fullObservation, action);

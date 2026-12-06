@@ -201,9 +201,12 @@ export function summarise(
     ends,
     medianSteps: median(results.map((result) => result.steps.length)),
     medianLatencyMs: median(runs.flatMap((run) => run.latencyMs)),
-    // A step cut short before its action was planned billed nothing and has no cost.
+    // A step cut short before its action was planned billed nothing and has no cost. Nor has the
+    // step an information goal ends on, which asked no model.
     medianPromptTokens: median(
-      results.flatMap((result) => result.steps.flatMap((step) => step.cost?.tokensIn ?? [])),
+      results.flatMap((result) =>
+        result.steps.flatMap((step) => ("cost" in step ? (step.cost?.tokensIn ?? []) : [])),
+      ),
     ),
     medianWallMs: median(results.map((result) => result.durationMs)),
     costUsd: runs.reduce((sum, run) => sum + costOfRun(run), 0),

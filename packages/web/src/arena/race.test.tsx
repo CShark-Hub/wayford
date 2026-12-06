@@ -8,7 +8,12 @@ import {
   runResultFromEvents,
   type StartedRun,
 } from "@wayford/core";
-import { profileFixtures, runEventFixtures } from "@wayford/core/fixtures";
+import {
+  infoRunEventFixtures,
+  infoRunResultFixture,
+  profileFixtures,
+  runEventFixtures,
+} from "@wayford/core/fixtures";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { OutcomeKind } from "#components/outcome";
@@ -807,6 +812,25 @@ describe("storedLane: a finished run's lane from its stored record", () => {
     expect(before).not.toHaveProperty("simulatedMs");
     expect(storedLane(before).view.simulatedMs).toBeUndefined();
     expect(clockText(storedLane(before).view.simulatedMs)).toBe("—");
+  });
+
+  test("a shown step gets no pip, and the lane still counts it", () => {
+    // The info run: step 0's click lands, then step 1 shows the arrival and the run ends there with
+    // nothing run, live and as stored alike.
+    const id = infoRunResultFixture.id;
+    const live = liveLane(
+      { events: new Map([[id, infoRunEventFixtures]]), streams: new Map() },
+      id,
+    );
+    const stored = storedLane(infoRunResultFixture);
+    for (const [name, lane] of [
+      ["live", live],
+      ["stored", stored],
+    ] as const) {
+      expect(lane.pips, name).toStrictEqual([CLICK]);
+      expect(lane.steps, name).toBe("2 steps");
+      expect(laneOutcome(lane.view, lane.lost), name).toBe("through");
+    }
   });
 
   test("a crash's lane keeps its Error, but not the message the stream carried", () => {

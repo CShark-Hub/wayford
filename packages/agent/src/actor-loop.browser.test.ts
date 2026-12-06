@@ -1,10 +1,11 @@
 /**
  * `runActor` on the served target app, against the loop boxes of `tasks/s2-03-actor-loop.md`
  * (`docs/specs/2026-10-01-s2-03-actor-loop.md`, "Acceptance mapping"), of
- * `tasks/s2-10-memory-dice-budget.md`, of `tasks/s2-08-misclick.md` and of
- * `tasks/s2-09-simulated-time.md` (each spec's "Acceptance mapping"). The app is built and served
- * once, one Chromium serves every run, and each test writes its runs into a fresh temporary
- * directory.
+ * `tasks/s2-10-memory-dice-budget.md`, of `tasks/s2-08-misclick.md`, of
+ * `tasks/s2-09-simulated-time.md` and of issue #7's first slice, information shown
+ * (`docs/specs/2026-12-06-7-info-shown.md`) (each spec's "Acceptance mapping"). The app is built
+ * and served once, one Chromium serves every run, and each test writes its runs into a fresh
+ * temporary directory.
  *
  * No test reaches a model or a network: the Actor is `llmActor` on the fake adapter, and `fetch`
  * throws from the moment the app is up. The fake answers by element name, read from the turn it
@@ -21,12 +22,15 @@ import {
   type Bbox,
   type CompleteRunStep,
   type Cost,
+  infoShownIn,
   type Profile,
   type RunEvent,
   RunResult,
   type RunSweep,
   rng,
   runResultFromEvents,
+  type ShownRunStep,
+  type SuccessCondition,
   type Task,
   toActorObservation,
   WayfordError,
@@ -74,6 +78,13 @@ import {
   urlAfter,
   useServedApp,
 } from "./test-support.js";
+
+// `perceive` as it is, counted: the loop perceives each page it measures once, so a test can count
+// its measures (#7, the peek).
+vi.mock("@wayford/filter", async (importOriginal) => {
+  const filter = await importOriginal<typeof import("@wayford/filter")>();
+  return { ...filter, perceive: vi.fn(filter.perceive) };
+});
 
 useServedApp();
 
@@ -150,6 +161,9 @@ async function walk(scripted: {
   });
   // Whatever a test proves, every run returns the fold of the events it streamed.
   expect(result).toStrictEqual(runResultFromEvents(events));
+  // And it records the task's condition, of whatever kind, so the verdict can be derived again
+  // from the run (#7). The fold copies it from `runStarted`.
+  expect(result.success).toStrictEqual(scripted.task.success);
   // Every call, a retry's included, was sent the run seed's provider seed, and the record keeps
   // it with the actor's temperature (A20). That seeds 1 and 2 differ is `actor-backend.test.ts`'s.
   const providerSeed = providerSeedFor(scripted.seed ?? RUN_SEED);
@@ -178,6 +192,12 @@ async function walk(scripted: {
         ),
       ),
   );
+  // A run that ended on information shown asked no model on that step (#7): one first request
+  // for each step before it, and none for it.
+  const last = result.steps.at(-1);
+  if (last !== undefined && "infoShown" in last) {
+    expect(firsts).toHaveLength(result.steps.length - 1);
+  }
   // And the run kept B3's simulated clock: every plan and every wasted step carries its time, each
   // step's is the one `simulated-time.ts` gives its stored evidence, its actions and the cursor
   // the steps before it left, at the persona's pace, and the run's is their sum.
@@ -199,13 +219,15 @@ async function walk(scripted: {
  * Each step's time on B3's simulated clock as `simulated-time.ts` gives it, rebuilt from the stored
  * run at `profile`'s pace: a wasted step's one M, and a planned step's time from its evidence, its
  * two actions and the cursor where the steps before it left it, undefined until the first press.
- * `undefined` for a step that planned nothing.
+ * `undefined` for a step that planned nothing, and for a shown step, which decided and pressed
+ * nothing (#7).
  */
 function simulatedTimes(result: RunResult, profile: Profile): (number | undefined)[] {
   const pace = paceOf(profile.behaviour);
   let cursor: Point | undefined;
   return result.steps.map((step) => {
     if ("wasted" in step) return wastedStepMs(pace);
+    if ("infoShown" in step) return undefined;
     const { proposedAction: proposed, performedAction: performed } = step;
     if (proposed === undefined || performed === undefined) return undefined;
     const page = step.fullObservation;
@@ -224,10 +246,32 @@ function simulatedOf(result: RunResult): number {
 /** Step `i` of a run, failing the test unless its action landed. */
 function completeAt(result: RunResult, i: number): CompleteRunStep {
   const step = stepAt(result, i);
-  if ("wasted" in step || "incomplete" in step) {
+  if ("wasted" in step || "incomplete" in step || "infoShown" in step) {
     throw new Error(`step ${i} of run ${result.id} did not land an action`);
   }
   return step;
+}
+
+/** Step `i` of a run, failing the test unless the run ended on it, its information shown (#7). */
+function shownAt(result: RunResult, i: number): ShownRunStep {
+  const step = stepAt(result, i);
+  if (!("infoShown" in step)) throw new Error(`step ${i} of run ${result.id} showed nothing`);
+  return step;
+}
+
+/** The element a shown step names, as the persona was shown it. */
+function shownElement(step: ShownRunStep) {
+  const element = toActorObservation(step.fullObservation).elements.find(
+    (e) => e.ref === step.infoShown,
+  );
+  if (element === undefined) throw new Error(`step ${step.stepIndex} shows no ${step.infoShown}`);
+  return element;
+}
+
+/** The value an information goal asks for, failing the test for any other goal. */
+function expectedOf(task: Task): string {
+  if (task.success.type !== "infoShown") throw new Error(`${task.id} is no information goal`);
+  return task.success.expected;
 }
 
 /** The element of step `i` named `name`, of `role` when given, as the filter measured it. */
@@ -913,6 +957,23 @@ describe("the step cap (F5 AC5)", () => {
     expect(kinds(result)).toStrictEqual(["complete", "complete"]);
   });
 
+  test("a value shown on the last step the cap allows still ends success, one step past the cap", async () => {
+    const { result } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: taskOf("task_parcel-arrival"),
+      maxSteps: 1,
+      answers: [click("link", "Deliveries")],
+    });
+
+    // Checked in the success slot, before the cap, as a URL goal is (#7): the one step the cap
+    // allows landed its action, and the shown step stands past it.
+    expect(result.outcome).toBe("success");
+    expect(result).not.toHaveProperty("limit");
+    expect(result.maxSteps).toBe(1);
+    expect(kinds(result)).toStrictEqual(["complete", "shown"]);
+    expect(RunResult.safeParse(result).success).toBe(true);
+  });
+
   test("only missing refs end on the cap with every step wasted", async () => {
     const { result, calls } = await walk({
       profile: profileFixture("prof_ada"),
@@ -1074,6 +1135,190 @@ describe("the budget ends a run on its simulated clock (B3)", () => {
     });
     expect(stepAt(ranOut.result, k)).not.toHaveProperty("urlAfter");
     expect(afterPlan(ranOut.events, k)).toStrictEqual(["runFinished"]);
+  });
+});
+
+describe("an information goal (#7)", () => {
+  /** The arrival sentence on Quillmere's Deliveries page, a list item there. */
+  const ARRIVAL = "1 parcel in transit, expected Friday between 10:00 and 14:00.";
+  /** The app's information goal, on the app the file serves, which is up only once the tests run. */
+  const arrival = () => taskOf("task_parcel-arrival");
+  /** The same goal, started on the page that shows its value. */
+  const fromDeliveries = (): Task => ({ ...arrival(), startUrl: `${app.origin}/deliveries` });
+
+  test("an information goal ends success on the page the click left, and no model is asked for the shown step", async () => {
+    // /account shows no arrival, so the first click's page misses, and the second click, on its
+    // nav link, leaves the page that shows it. The give-up is there for a loop that asks again.
+    const { result, events, calls } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: arrival(),
+      answers: [click("link", "Your account"), click("link", "Deliveries"), GIVE_UP],
+    });
+
+    expect(result.outcome).toBe("success");
+    expect(result).not.toHaveProperty("limit");
+    expect(kinds(result)).toStrictEqual(["complete", "complete", "shown"]);
+    // The page the second click left is observed as step 2, and the run ends on it: no plan, no
+    // action.
+    expect(events.map((event) => `${event.type}@${event.stepIndex}`)).toStrictEqual([
+      "runStarted@0",
+      "stepObserved@0",
+      "narration@0",
+      "actionPlanned@0",
+      "actionPerformed@0",
+      "stepObserved@1",
+      "narration@1",
+      "actionPlanned@1",
+      "actionPerformed@1",
+      "stepObserved@2",
+      "runFinished@2",
+    ]);
+    // One request for each step that acted, and none for the shown step.
+    expect(calls).toHaveLength(2);
+    const step = shownAt(result, 2);
+    expect(step.urlBefore).toBe(urlAfter(result.steps[1]));
+    expect(step.urlBefore).toBe(`${app.origin}/deliveries`);
+    expect(shownElement(step)).toMatchObject({ role: "listitem", name: ARRIVAL, state: "visible" });
+  });
+
+  test("the same seed and answers give the same verdict and element, and infoShownIn on the stored step gives it again", async () => {
+    // Vera, whose filter rolls on this page: the faint archive link falls in her contrast band.
+    const vera = profileFixture("prof_vera");
+    const task = arrival();
+    const answers = [click("link", "Deliveries"), GIVE_UP];
+    const [a, b] = await Promise.all([
+      walk({ profile: vera, task, answers }),
+      walk({ profile: vera, task, answers }),
+    ]);
+
+    for (const { result } of [a, b]) {
+      expect(result.outcome).toBe("success");
+      expect(kinds(result)).toStrictEqual(["complete", "shown"]);
+    }
+    expect(shownAt(b.result, 1).infoShown).toBe(shownAt(a.result, 1).infoShown);
+    expect(texts(b.result)).toStrictEqual(texts(a.result));
+    const rolls = perceptionRolls(a.result);
+    expect(rolls.filter(({ rolled }) => rolled !== undefined).length).toBeGreaterThan(0);
+    expect(perceptionRolls(b.result)).toStrictEqual(rolls);
+    // The record alone gives the verdict again: the condition it keeps, read on the step it keeps.
+    const stored = RunResult.parse(
+      JSON.parse(await readFile(join(a.runDir, "result.json"), "utf8")),
+    );
+    const { success } = stored;
+    if (success?.type !== "infoShown") throw new Error("the record keeps no information goal");
+    expect(success).toStrictEqual(task.success);
+    const step = shownAt(stored, 1);
+    const shown = toActorObservation(step.fullObservation);
+    expect(infoShownIn(shown, success.expected)).toBe(step.infoShown);
+    expect(shownElement(step)).toMatchObject({ role: "listitem", name: ARRIVAL });
+  });
+
+  test("a give-up on a page that shows the value ends success", async () => {
+    const { result } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: fromDeliveries(),
+      answers: [GIVE_UP],
+    });
+
+    // A giveUp is an action that lands (F5 AC4), so the page it leaves is checked, as a give-up on
+    // a page whose URL matches ends success.
+    expect(result.outcome).toBe("success");
+    expect(kinds(result)).toStrictEqual(["complete", "shown"]);
+    expect(completeAt(result, 0).performedAction).toStrictEqual({ type: "giveUp" });
+    expect(shownElement(shownAt(result, 1))).toMatchObject({ name: ARRIVAL });
+  });
+
+  test("a value on the start page is not checked before an action lands", async () => {
+    const task = fromDeliveries();
+    const { result, calls } = await walk({
+      profile: profileFixture("prof_ada"),
+      task,
+      answers: [
+        missing("e99"),
+        missing("e98"),
+        click("checkbox", "Text me on the day of delivery"),
+        GIVE_UP,
+      ],
+    });
+
+    // Step 0's page came from no action, and step 1's from a wasted step, so neither was checked
+    // and the model was asked on both. The click is the first action to land, and the run ends
+    // on the page it left.
+    expect(result.outcome).toBe("success");
+    expect(kinds(result)).toStrictEqual(["wasted", "complete", "shown"]);
+    expect(calls).toHaveLength(3);
+    // Not vacuous: both pages showed the value.
+    for (const i of [0, 1]) {
+      const shown = toActorObservation(stepAt(result, i).fullObservation);
+      expect(infoShownIn(shown, expectedOf(task)), `step ${i}`).toBeDefined();
+    }
+  });
+
+  test("a URL goal never peeks: each page it observes is measured once", async () => {
+    // A peek kept for the next step costs no measure, so the run ends right after an action lands,
+    // where a peek would be one measure more: its give-up.
+    const perceived = vi.mocked(perceive);
+    perceived.mockClear();
+    const { result, events } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: taskOf("task_next-parcel"),
+      answers: [click("link", "Your account"), GIVE_UP],
+    });
+    const measures = perceived.mock.calls.length;
+
+    expect(result.outcome).toBe("gave_up");
+    expect(measures).toBe(2);
+    expect(measures).toBe(events.filter((e) => e.type === "stepObserved").length);
+  });
+
+  test("a kept peek is used once: a wasted step's next observation is measured afresh", async () => {
+    // The first click's page misses, and its peek becomes step 1's observation. Step 1 is wasted,
+    // so no action left the page step 2 stands on, and step 2 measures it as its own. The cap
+    // leaves room for the shown step, so only the peek is in question.
+    const perceived = vi.mocked(perceive);
+    perceived.mockClear();
+    const { result, events, calls } = await walk({
+      profile: profileFixture("prof_ada"),
+      task: arrival(),
+      maxSteps: 4,
+      answers: [
+        click("link", "Your account"),
+        missing("e99"),
+        missing("e98"),
+        click("link", "Deliveries"),
+        GIVE_UP,
+      ],
+    });
+    const measures = perceived.mock.calls.length;
+
+    expect(result.outcome).toBe("success");
+    expect(kinds(result)).toStrictEqual(["complete", "wasted", "complete", "shown"]);
+    expect(events.map((event) => `${event.type}@${event.stepIndex}`)).toStrictEqual([
+      "runStarted@0",
+      "stepObserved@0",
+      "narration@0",
+      "actionPlanned@0",
+      "actionPerformed@0",
+      "stepObserved@1",
+      "stepWasted@1",
+      "stepObserved@2",
+      "narration@2",
+      "actionPlanned@2",
+      "actionPerformed@2",
+      "stepObserved@3",
+      "runFinished@3",
+    ]);
+    // One request for each step that acted, two for the wasted one, and none for the shown step.
+    expect(calls).toHaveLength(4);
+    // Step 2 holds its own observation of the page step 0's click left, not step 1's peek again.
+    const again = stepAt(result, 2);
+    expect(again.fullObservation.stepIndex).toBe(2);
+    expect(again.urlBefore).toBe(urlAfter(result.steps[0]));
+    expect(again.urlBefore).toBe(`${app.origin}/account`);
+    // One measure for each observation: the missed peek is step 1's and is not measured again,
+    // step 2 measures /account afresh after the wasted step, and the peek that holds the value is
+    // the shown step's.
+    expect(measures).toBe(4);
   });
 });
 
@@ -1319,6 +1564,17 @@ test.each([
     "a contrast sweep on a profile with no contrast threshold",
     { sweep: { sweepId: "swp_one", axis: "contrast", value: 3 } },
   ],
+  // `runStarted` carries the condition (#7). Punctuation alone is held by nearly any page. The
+  // fixture's own start URL, since the app is not up while the table is built: nothing loads it.
+  [
+    "a success condition that fails its schema",
+    {
+      task: {
+        ...taskFixture("task_parcel-arrival"),
+        success: { type: "infoShown", expected: "?!" },
+      },
+    },
+  ],
 ] as const)("%s rejects with invalid_run_input before any event", async (_name, override) => {
   const onEvent = vi.fn();
 
@@ -1455,11 +1711,12 @@ describe("a listener that throws", () => {
 // ---------------------------------------------------------------------------
 
 /**
- * Three behaviours of the loop that the target app cannot show: it moves nothing, links nowhere
- * dead and has no hover state worth measuring. A plain `node:http` server on 127.0.0.1 serves one
- * small page for each. The runs start there, with the app's parameters on the URL, which these
- * pages ignore, unless a test runs `elsewhere`, as a run on another site (ADR 0003): no
- * parameters, no jargon list, and the lenient `settle`.
+ * Behaviours of the loop that the target app cannot show: it moves nothing, links nowhere dead,
+ * has no hover state worth measuring, and has no page whose URL a persona reaches while her filter
+ * cuts the value it shows (#7, box 4). A plain `node:http` server on 127.0.0.1 serves one small
+ * page for each. The runs start there, with the app's parameters on the URL, which these pages
+ * ignore, unless a test runs `elsewhere`, as a run on another site (ADR 0003): no parameters, no
+ * jargon list, and the lenient `settle`.
  */
 describe("on pages served for the purpose", () => {
   // A hold of the page's main thread past the strict bound on one attempt, well inside the lenient
@@ -1509,6 +1766,15 @@ describe("on pages served for the purpose", () => {
     "/spin": HTML("Spin", SPINNER, '<div class="spinner"></div><p>Loading</p>'),
     // Another site's home page, for a start URL with no path.
     "/": HTML("Home", "", "<p>Somewhere else entirely</p>"),
+    // A shop whose one link leads to an oak desk priced in 12 px type (#7, box 4). The link passes
+    // every cut of Vera's: 18 px black on white, drawn as a 48 px box over her hard 32 px target
+    // cut. The price is under her hard 16 px font cut, so P3 cuts it on every seed.
+    "/shop": HTML("Shop", SPOT, '<a href="/oak-desk">Oak desk</a>'),
+    "/oak-desk": HTML(
+      "Oak desk",
+      ".price { font-size: 12px; }",
+      '<h1>Oak desk</h1><p class="price">$249</p>',
+    ),
     // A term from the target app's jargon list, on a site that has none.
     "/ledger": HTML("Ledger", "", '<p><a href="/ledger-open">Fulfilment ledger</a></p>'),
     // Real pages as many are: a spinner that never stops and a font that 404s, on every page.
@@ -1582,6 +1848,59 @@ describe("on pages served for the purpose", () => {
     success: { type: "urlMatches", pattern: "**/stall" },
   });
 
+  /** The oak desk's price, as its page draws it. */
+  const PRICE = "$249";
+
+  /** A task on the oak desk, started on the shop page, that ends success on `success`. */
+  const deskTask = (success: SuccessCondition): Task => ({ ...servedTask("/shop"), success });
+
+  test("the oak desk's price at 12 px: Vera reaches its URL but is not shown $249 and gives up, while Ada is shown it and succeeds; the URL goal succeeds for both", async () => {
+    const vera = profileFixture("prof_vera");
+    const ada = profileFixture("prof_ada");
+    // Vera's font cut is hard, so her verdict holds on every seed, and Ada sets none.
+    expect(vera.perception.fontPx?.threshold).toBe(16);
+    expect(vera.perception.fontPx?.softness ?? 0).toBe(0);
+    expect(ada.perception.fontPx).toBeUndefined();
+    const shown = deskTask({ type: "infoShown", expected: PRICE });
+    const reached = deskTask({ type: "urlMatches", pattern: "**/oak-desk" });
+    const answers = [click("link", "Oak desk"), GIVE_UP];
+    const [veraShown, adaShown, veraReached, adaReached] = await Promise.all([
+      walk({ profile: vera, task: shown, answers }),
+      walk({ profile: ada, task: shown, answers }),
+      walk({ profile: vera, task: reached, answers }),
+      walk({ profile: ada, task: reached, answers }),
+    ]);
+
+    // Vera's click reached the desk's page. She was not shown its price there, and gave up.
+    expect(veraShown.result.outcome).toBe("gave_up");
+    expect(kinds(veraShown.result)).toStrictEqual(["complete", "complete"]);
+    const onDesk = stepAt(veraShown.result, 1);
+    expect(onDesk.urlBefore).toBe(`${origin}/oak-desk`);
+    expect(infoShownIn(toActorObservation(onDesk.fullObservation), PRICE)).toBeUndefined();
+    expect(onDesk.actorObservationText).not.toContain(PRICE);
+    // Measured, and cut by P3 with no roll: by the hard cut, not by a band.
+    const price = measured(veraShown.result, 1, PRICE);
+    expect(price.state).toBe("invisible");
+    const p3 = price.decisions.find((d) => d.stage === "perception" && d.rule === "P3");
+    expect(p3).toMatchObject({ state: "invisible" });
+    expect(p3).not.toHaveProperty("rolled");
+
+    // Ada was shown it on the page her click left, and her run ended there.
+    expect(adaShown.result.outcome).toBe("success");
+    expect(kinds(adaShown.result)).toStrictEqual(["complete", "shown"]);
+    expect(shownElement(shownAt(adaShown.result, 1))).toMatchObject({
+      name: PRICE,
+      state: "visible",
+    });
+
+    // The URL goal holds for both: the same click reached the same page.
+    for (const { result } of [veraReached, adaReached]) {
+      expect(result.outcome).toBe("success");
+      expect(kinds(result)).toStrictEqual(["complete"]);
+      expect(urlAfter(result.steps[0])).toBe(`${origin}/oak-desk`);
+    }
+  });
+
   test("the page is measured once its animation has ended, not mid-way", async () => {
     const { result } = await walk({
       profile: profileFixture("prof_ada"),
@@ -1609,6 +1928,40 @@ describe("on pages served for the purpose", () => {
       stepIndex: 0,
       error: expect.stringMatching(/^off_http_page: step 1 cannot observe chrome-error:/),
     });
+  });
+
+  test("on an information goal, a click that lands off http(s) still ends at the cap, and a next step fails off_http_page as before", async () => {
+    const ada = profileFixture("prof_ada");
+    const answers = [click("link", "Old shop")];
+    // A value no page here shows: only where each run ends is in question.
+    const informed: Task = {
+      ...servedTask("/dead-end"),
+      success: { type: "infoShown", expected: "Opening hours" },
+    };
+    const [capped, failed, url] = await Promise.all([
+      walk({ profile: ada, task: informed, maxSteps: 1, answers }),
+      walk({ profile: ada, task: informed, answers }),
+      walk({ profile: ada, task: servedTask("/dead-end"), answers }),
+    ]);
+
+    // The browser's error page cannot be measured, and the cap ends the run before a next step
+    // could fail on it, as on a URL goal.
+    expect(capped.result.outcome).toBe("budget_exceeded");
+    expect(capped.result.limit).toBe("steps");
+    expect(kinds(capped.result)).toStrictEqual(["complete"]);
+    expect(urlAfter(capped.result.steps[0])).toMatch(/^chrome-error:/);
+    // With room for a next step, that step fails as a URL goal's does: the same events, the same
+    // error.
+    const sequence = ({ events }: Walked) => events.map((e) => `${e.type}@${e.stepIndex}`);
+    const errorOf = ({ events }: Walked) => {
+      const end = events.at(-1);
+      return end?.type === "runFailed" ? end.error : undefined;
+    };
+    expect(failed.result.outcome).toBe("error");
+    expect(kinds(failed.result)).toStrictEqual(["complete"]);
+    expect(sequence(failed)).toStrictEqual(sequence(url));
+    expect(errorOf(failed)).toMatch(/^off_http_page: step 1 cannot observe chrome-error:/);
+    expect(errorOf(failed)).toBe(errorOf(url));
   });
 
   test("a link whose navigation never commits lands back on its page at once, not after 30 s", async () => {

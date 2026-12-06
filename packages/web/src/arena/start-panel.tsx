@@ -55,7 +55,11 @@ const BLOCKER_ID = "arena-start-blocker";
 /** An instrument label: lowercase, mono, ink-3 (`docs/DESIGN.md`, "Type"). */
 const LABEL = "mono-label text-ink-3";
 
-/** A goal's success condition in words, as the runner checks it on the page. */
+/**
+ * A goal's success condition in words, as the runner checks it on the page, or, for an information
+ * goal, the value a visible element must hold. That value is free text, so it is quoted as JSON
+ * quotes a string: its ends show, and a quote inside it cannot end it early.
+ */
 export function successText(success: SuccessCondition): string {
   switch (success.type) {
     case "urlMatches":
@@ -64,6 +68,8 @@ export function successText(success: SuccessCondition): string {
       return `Element present: ${success.selector}`;
     case "requestObserved":
       return `Request observed: ${success.method} ${success.urlPattern}`;
+    case "infoShown":
+      return `Information shown: ${JSON.stringify(success.expected)}`;
   }
 }
 
@@ -191,9 +197,10 @@ function StoredGoalChoice({
     case "loading":
       return <Skeleton className="h-(--control-h) w-60 rounded-sm" />;
     case "failed":
+      // What still works: the presets, as the control beside it labels them (`GOAL_LABELS`).
       return (
         <p className="body text-ink-3">
-          {`Stored goals are unavailable: ${stored.reason}. The two target-app goals still work.`}
+          {`Stored goals are unavailable: ${stored.reason}. The easy and the hard goal still work.`}
         </p>
       );
     case "listed":

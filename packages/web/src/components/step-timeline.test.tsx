@@ -1,6 +1,6 @@
 import { createMemoryHistory, RouterContextProvider } from "@tanstack/react-router";
 import { type RunLimit, type RunOutcome, RunStep } from "@wayford/core";
-import { runResultFixture } from "@wayford/core/fixtures";
+import { infoRunResultFixture, runResultFixture } from "@wayford/core/fixtures";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { attributesOf, classesOf, elementOf, lineOf, textOf } from "../preview/rendered-markup.js";
@@ -105,6 +105,16 @@ describe("the steps", () => {
     expect(entriesOf(planned)[0]?.attributes["aria-label"]).toBe(
       "step 0: / · click e3, never landed",
     );
+  });
+
+  test("a shown step's link reads information shown", async () => {
+    // The info run: step 0's click, then the step that showed the arrival, where nothing ran.
+    const steps = infoRunResultFixture.steps.toSorted((a, b) => a.stepIndex - b.stepIndex);
+    const html = await render(1, { steps, outcome: infoRunResultFixture.outcome });
+    expect(entriesOf(html).map((entry) => entry.attributes["aria-label"])).toEqual([
+      "step 0: / · click e3",
+      "step 1: /deliveries · information shown",
+    ]);
   });
 
   test("the current entry alone carries aria-current=step and the ink fill", async () => {

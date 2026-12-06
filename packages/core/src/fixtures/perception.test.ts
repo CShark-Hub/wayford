@@ -1,6 +1,7 @@
 /**
  * The perception decisions the fixtures store, checked against the arithmetic
- * in `docs/RULES.md`, "Thresholds, bands and the roll" (issue #77).
+ * in `docs/RULES.md`, "Thresholds, bands and the roll" (issue #77), and every
+ * cut that arithmetic gives checked to be stored.
  *
  * Fixtures are the shared vocabulary (`docs/KICKOFF.md`): `s1-01`, `s2-03` and
  * `s3-01` build against them, so a stored state the rules would not give
@@ -10,9 +11,16 @@
  */
 import { describe, expect, test } from "vitest";
 import { FullObservation, type ObservedElement, type PerceptionDecision } from "../observation.js";
-import type { MetricName, PerceptionState, RuleId } from "../primitives.js";
+import { METRIC_NAMES, type MetricName, type PerceptionState, type RuleId } from "../primitives.js";
 import type { Perception } from "../profile.js";
-import { observationFixture, profileFixture, runEventFixtures, runResultFixture } from "./index.js";
+import {
+  infoRunEventFixtures,
+  infoRunResultFixture,
+  observationFixture,
+  profileFixture,
+  runEventFixtures,
+  runResultFixture,
+} from "./index.js";
 
 // ---------------------------------------------------------------------------
 // The oracle
@@ -101,6 +109,31 @@ function stateMismatches(
 }
 
 /**
+ * Every cut RULES gives that no decision stores, one line each: a value measured below a threshold
+ * the profile sets, with no decision on that metric. `stateMismatches` reads only the decisions an
+ * element stores, so an element with none, one added by hand among them, is checked here: RULES
+ * must leave it visible.
+ */
+function unstoredCuts(observations: readonly FullObservation[], perception: Perception): string[] {
+  const found: string[] = [];
+  for (const observation of observations) {
+    for (const element of observation.elements) {
+      const stored = perceptionDecisions(element);
+      for (const metric of METRIC_NAMES) {
+        const cut = perception[metric];
+        const value = element.metrics[metric];
+        if (cut === undefined || value === undefined || value >= cut.threshold) continue;
+        if (stored.some((d) => d.metric === metric)) continue;
+        found.push(
+          `step ${observation.stepIndex} ${element.key}: ${metric} ${value} is below ${cut.threshold}, and no decision stores the cut`,
+        );
+      }
+    }
+  }
+  return found;
+}
+
+/**
  * Every element key stored with more than one roll across these observations,
  * one line each. The roll is one number per element per run, from
  * `hash(run seed, element key)`, so elements that share a key share it too.
@@ -126,6 +159,10 @@ function splitRolls(observations: readonly FullObservation[]): string[] {
 
 const started = runEventFixtures[0];
 if (started?.type !== "runStarted") throw new Error("the fixture stream must open with runStarted");
+const infoStarted = infoRunEventFixtures[0];
+if (infoStarted?.type !== "runStarted") {
+  throw new Error("the info fixture stream must open with runStarted");
+}
 
 /** Each fixture that stores perception decisions, with the perception block behind them. */
 const FIXTURES = [
@@ -151,6 +188,20 @@ const FIXTURES = [
     observations: runResultFixture.steps.map((step) => step.fullObservation),
     perception: profileFixture(runResultFixture.profileId).perception,
   },
+  // The information goal's run (#7): its step 1 is observation.json's page, with the arrival
+  // sentence added by hand as e7, which no decision cuts.
+  {
+    name: "run-events-info.json",
+    observations: infoRunEventFixtures.flatMap((event) =>
+      event.type === "stepObserved" ? [event.observation] : [],
+    ),
+    perception: profileFixture(infoStarted.profileId).perception,
+  },
+  {
+    name: "run-result-info.json",
+    observations: infoRunResultFixture.steps.map((step) => step.fullObservation),
+    perception: profileFixture(infoRunResultFixture.profileId).perception,
+  },
 ];
 
 describe("perception decisions in the fixtures", () => {
@@ -163,8 +214,34 @@ describe("perception decisions in the fixtures", () => {
     },
   );
 
+  test.each(FIXTURES)(
+    "$name stores every cut docs/RULES.md gives",
+    ({ observations, perception }) => {
+      expect(unstoredCuts(observations, perception)).toEqual([]);
+    },
+  );
+
   test.each(FIXTURES)("$name keeps one roll per element", ({ observations }) => {
     expect(splitRolls(observations)).toEqual([]);
+  });
+
+  test("an element with no decision is checked too: the arrival at 12 px is a cut none stores", () => {
+    // The cut oracle's own failing case, as #77's below is the other two's: e7 stores no decision,
+    // so an oracle that read stored decisions alone would pass it.
+    const shown = infoRunResultFixture.steps.at(-1)?.fullObservation;
+    if (shown === undefined) throw new Error("the info fixture run must have a last step");
+    const small = FullObservation.parse({
+      ...shown,
+      elements: shown.elements.map((element) =>
+        element.ref === "e7"
+          ? { ...element, metrics: { ...element.metrics, fontPx: 12 } }
+          : element,
+      ),
+    });
+    const perception = profileFixture(infoRunResultFixture.profileId).perception;
+    expect(unstoredCuts([small], perception)).toEqual([
+      "step 1 main//listitem:1 parcel in transit, expected Friday between 10:00 and 14:00.: fontPx 12 is below 16, and no decision stores the cut",
+    ]);
   });
 
   test("the roll issue #77 found at step 2, 0.44, fails both checks", () => {

@@ -20,7 +20,7 @@
  * `renderObservationForModel`), never a second source of truth.
  */
 import { z } from "zod";
-import { Action, ActorResponse, checkActionRef } from "./action.js";
+import { Action, ActorResponse, checkActionRef, ElementRef } from "./action.js";
 import { WayfordError } from "./error.js";
 import { FullObservation, renderObservationForModel, toActorObservation } from "./observation.js";
 import {
@@ -35,6 +35,7 @@ import {
   SweepId,
   TaskId,
 } from "./primitives.js";
+import { infoShownIn, SuccessCondition } from "./task.js";
 
 // ---------------------------------------------------------------------------
 // Roles, cost, outcome
@@ -170,7 +171,8 @@ export const RUN_LIMITS = ["steps", "clock"] as const;
 export const RunLimit = z.enum(RUN_LIMITS);
 export type RunLimit = z.infer<typeof RunLimit>;
 
-/** The step cap a run was given: a positive whole number of steps, wasted ones included. */
+/** The step cap a run was given: a positive whole number of steps, wasted ones included. The
+ *  shown step an information goal ends on is not counted: it may stand one past the cap (#7). */
 export const MaxSteps = z.number().int().positive();
 
 /**
@@ -424,8 +426,16 @@ function checkLimit(
  *
  * A step where no action ran because every answer named a ref the Actor was
  * not shown is stored as `WastedRunStep` (`stepWasted`, issue #114);
- * `RunResult` says where it may stand. Narrow with `"incomplete" in step` and
- * `"wasted" in step`, not `step.incomplete`: a complete step has neither key.
+ * `RunResult` says where it may stand.
+ *
+ * The step an information goal ended on is stored as `ShownRunStep` (#7): the
+ * page the last action left, measured and filtered as a step's observation,
+ * and `infoShown`, the visible element of it that holds the goal's value. No
+ * model was asked and no action ran, so it has no audit fields, `urlAfter`,
+ * cost, screenshot or narration, and no simulated time. `RunResult` says where
+ * it may stand. Narrow with `"incomplete" in step`, `"wasted" in step` and
+ * `"infoShown" in step`, not `step.incomplete`: a complete step has none of
+ * these keys.
  */
 const stepBase = {
   stepIndex: StepIndex,
@@ -437,13 +447,15 @@ const stepBase = {
   /** When the action landed: its `actionPerformed` timestamp. On a wasted
    *  step, its `stepWasted` timestamp. On an incomplete step, the timestamp of
    *  the `runFailed` or `runFinished` that stopped the run, so the last step of
-   *  a cut-short run keeps its length. */
+   *  a cut-short run keeps its length. On a shown step, as on an incomplete
+   *  one, the timestamp of the `runFinished` that ended the run on it. */
   endedAt: z.iso.datetime(),
   screenshotPath: z.string().min(1).optional(),
   /** `fullObservation.url`, so an `HttpUrl`. `urlAfter` is any URL: see `actionPerformed`. */
   urlBefore: HttpUrl,
   /** The step's simulated time, from its `actionPlanned` or its `stepWasted`. Absent on an
-   *  incomplete step that planned nothing, and on a step of a run recorded before s2-09. */
+   *  incomplete step that planned nothing, on a shown step, which decided and pressed nothing,
+   *  and on a step of a run recorded before s2-09. */
   simulatedMs: SimulatedMs.optional(),
 };
 
@@ -530,12 +542,100 @@ export const WastedRunStep = z
 export type WastedRunStep = z.infer<typeof WastedRunStep>;
 
 /**
- * One stored step: `CompleteRunStep`; `IncompleteRunStep` for the last step of
- * a crashed or timed-out run; or `WastedRunStep` (details above `stepBase`).
- * Narrow with `"incomplete" in step` and `"wasted" in step`.
+ * The step an information goal ended on (#7). Once an action lands on a task with an `infoShown`
+ * condition, the Actor loop measures and filters the page it left as the next step's observation.
+ * When a visible element of that observation holds the expected value, the loop emits it as this
+ * step's `stepObserved` and ends the run `success`, asking no model. So its page is the one the
+ * step before it left, which that step's post-action screenshot shows. No action ran: no audit
+ * fields, no `urlAfter`, no cost, no screenshot or narration of its own, and no simulated time,
+ * since nothing was decided or pressed (B3, `docs/RULES.md` stage 7). `infoShown` names the
+ * element, and the fold derives it again from the observation and the run's condition
+ * (`infoShownIn`). See `RunResult` for where a shown step may stand.
  */
-export const RunStep = z.union([CompleteRunStep, IncompleteRunStep, WastedRunStep]);
+export const ShownRunStep = z
+  .object({
+    ...stepBase,
+    /** The first visible element of the observation, in its order, whose name holds the value. */
+    infoShown: ElementRef,
+    /** No model was asked, so nothing was said. */
+    narration: z.literal(""),
+    /** No action ran, so there is no post-action screenshot to keep. */
+    screenshotPath: z.never().optional(),
+    /** Nothing was decided or pressed, so the step takes no simulated time. */
+    simulatedMs: z.never().optional(),
+  })
+  .strict();
+export type ShownRunStep = z.infer<typeof ShownRunStep>;
+
+/**
+ * One stored step: `CompleteRunStep`; `IncompleteRunStep` for the last step of
+ * a crashed or timed-out run; `WastedRunStep`; or `ShownRunStep` for the step
+ * an information goal ended on (details above `stepBase`). Narrow with
+ * `"incomplete" in step`, `"wasted" in step` and `"infoShown" in step`.
+ */
+export const RunStep = z.union([CompleteRunStep, IncompleteRunStep, WastedRunStep, ShownRunStep]);
 export type RunStep = z.infer<typeof RunStep>;
+
+/**
+ * Where a shown step may stand (#7): last, after a step whose action landed, in a `success`
+ * checked against an `infoShown` condition, naming a ref of its own observation. Structure only:
+ * whether that element holds the value is the fold's to check, as a wasted step's refs are, so a
+ * stored run keeps parsing if the projection or the matcher changes. A shown step is never step 0,
+ * then, since no step comes before it.
+ */
+function checkShownStep(
+  run: { steps: readonly RunStep[]; outcome: RunOutcome; success?: SuccessCondition | undefined },
+  i: number,
+  step: ShownRunStep,
+  ctx: z.RefinementCtx,
+): void {
+  const shows = `step ${step.stepIndex} shows the information`;
+  if (i !== run.steps.length - 1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["steps", i],
+      message: `${shows} but is not the last step`,
+    });
+  }
+  const before = run.steps[i - 1];
+  if (
+    before === undefined ||
+    "incomplete" in before ||
+    "wasted" in before ||
+    "infoShown" in before
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["steps", i],
+      message: `${shows} but does not follow a step whose action landed`,
+    });
+  }
+  if (run.outcome !== "success") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["steps", i],
+      message: `${shows} but the run ended ${run.outcome}; only a success ends on the step that showed it`,
+    });
+  }
+  if (run.success?.type !== "infoShown") {
+    const checked =
+      run.success === undefined
+        ? "recorded no condition"
+        : `was checked against ${run.success.type}`;
+    ctx.addIssue({
+      code: "custom",
+      path: ["steps", i],
+      message: `${shows} but the run ${checked}; only an infoShown condition ends on a shown step`,
+    });
+  }
+  if (!step.fullObservation.elements.some((element) => element.ref === step.infoShown)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["steps", i, "infoShown"],
+      message: `step ${step.stepIndex} shows the information in ${step.infoShown}, a ref its observation lacks`,
+    });
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Stored result
@@ -552,13 +652,19 @@ export type RunStep = z.infer<typeof RunStep>;
  * At most the last step is incomplete, and only when the outcome is `error` or
  * `budget_exceeded`. A wasted step may stand anywhere, but as the last step
  * under those two outcomes only: `success` and `gave_up` end on an action that
- * landed. Those rules are a refine, so `.omit`, `.pick` and `.partial`
+ * landed, or, for an information goal, on the step that showed the
+ * information. A shown step is the last step of a `success` checked against an
+ * `infoShown` condition, follows a complete step and names a ref of its own
+ * observation, and such a success always ends on one. Those rules are a
+ * refine, so `.omit`, `.pick` and `.partial`
  * throw on this schema (`.extend` with new keys still works; overwriting a
  * key needs `.safeExtend`); derive a summary schema some
  * other way.
  *
  * `limit` stands only beside `budget_exceeded`. With `maxSteps` recorded, no
- * run has more steps than its cap, and one the cap ended has exactly that many.
+ * run has more steps than its cap, save the shown step past it that an
+ * information goal ends on after the last action the cap allows, and one the
+ * cap ended has exactly that many.
  */
 export const RunResult = z
   .object({
@@ -596,6 +702,9 @@ export const RunResult = z
     /** The step cap the run was given, from `runStarted`. Absent on a run stored before issue
      *  #196, which ran on the loop's fixed default. */
     maxSteps: MaxSteps.optional(),
+    /** The success condition the run was checked against, from `runStarted`. Absent on a run
+     *  stored before #7. */
+    success: SuccessCondition.optional(),
     /** Which limit ended a `budget_exceeded` run, from `runFinished`. Absent on any other
      *  outcome, and on a run stored before issue #196. */
     limit: RunLimit.optional(),
@@ -603,13 +712,20 @@ export const RunResult = z
   .strict()
   .superRefine((run, ctx) => {
     checkLimit(run, ctx);
-    if (run.maxSteps !== undefined && run.steps.length > run.maxSteps) {
+    const last = run.steps.length - 1;
+    const lastStep = run.steps[last];
+    // An information goal is checked on the page each landed action leaves, so its shown step
+    // stands one past the cap when the action before it was the last the cap allowed (F5 AC5).
+    const endsShown = lastStep !== undefined && "infoShown" in lastStep;
+    const capped = endsShown ? run.steps.length - 1 : run.steps.length;
+    if (run.maxSteps !== undefined && capped > run.maxSteps) {
       ctx.addIssue({
         code: "custom",
         path: ["steps"],
-        message: `the run has ${run.steps.length} steps, more than its cap of ${run.maxSteps}`,
+        message: `the run has ${run.steps.length} steps, more than its cap of ${run.maxSteps}${endsShown ? " and the shown step past it" : ""}`,
       });
     }
+    // The cap ends a run budget_exceeded, which never ends on a shown step, so every step counts.
     if (run.limit === "steps" && run.maxSteps !== undefined && run.steps.length !== run.maxSteps) {
       ctx.addIssue({
         code: "custom",
@@ -617,8 +733,18 @@ export const RunResult = z
         message: `the step cap ended the run, but it has ${run.steps.length} steps, not its cap of ${run.maxSteps}`,
       });
     }
-    const last = run.steps.length - 1;
+    if (run.outcome === "success" && run.success?.type === "infoShown" && !endsShown) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["steps"],
+        message: "a success on an infoShown condition ends on the step that showed the information",
+      });
+    }
     run.steps.forEach((step, i) => {
+      if ("infoShown" in step) {
+        checkShownStep(run, i, step, ctx);
+        return;
+      }
       if ("wasted" in step) {
         if (i === last && run.outcome !== "error" && run.outcome !== "budget_exceeded") {
           ctx.addIssue({
@@ -687,7 +813,7 @@ const eventBase = {
 export const RunEvent = z.discriminatedUnion("type", [
   /** The run opens. Carries everything the result is keyed by, and the inputs
    *  fixed before the first step (`seed`, `startUrl`, `actorSampling`,
-   *  `sweep`, `maxSteps`). */
+   *  `sweep`, `maxSteps`, `success`). */
   z
     .object({
       ...eventBase,
@@ -702,6 +828,9 @@ export const RunEvent = z.discriminatedUnion("type", [
       /** The step cap, so the same seed and answers end a capped run the same.
        *  Optional only for runs recorded before issue #196: the loop always sends it. */
       maxSteps: MaxSteps.optional(),
+      /** The task's success condition, so the verdict can be derived again from the run (#7).
+       *  Optional only for runs recorded before #7: the loop always sends it. */
+      success: SuccessCondition.optional(),
     })
     .strict(),
   /** The filter has produced a step's observation. Full evidence; the
@@ -737,8 +866,9 @@ export const RunEvent = z.discriminatedUnion("type", [
   /** The action ran. Carries where it landed and the post-action screenshot.
    *  Every action emits it, `giveUp` included: a give-up is a step whose
    *  performed action is `giveUp`, and `urlAfter` is the page the person gave
-   *  up on. A missing `actionPerformed` means the run stopped mid-step, never
-   *  that the action was `giveUp`. */
+   *  up on. A missing `actionPerformed` means the run stopped mid-step or, for
+   *  an information goal, ended on the step that showed the information
+   *  (`ShownRunStep`), never that the action was `giveUp`. */
   z
     .object({
       ...eventBase,
@@ -852,13 +982,33 @@ type StepDraft = {
  * `cancelled` and nothing else (#6); io never folds that stream, which opens
  * with no `runStarted`.
  *
- * A wasted step is stored as `WastedRunStep`. Any other step missing its
- * action or `urlAfter` is stored as incomplete; `RunResult` then rejects it
- * unless it is the last step of a run that failed or ran out of budget.
+ * A wasted step is stored as `WastedRunStep`, and the step an information goal
+ * ended on as `ShownRunStep` (below). Any other step missing its action or
+ * `urlAfter` is stored as incomplete; `RunResult` then rejects it unless it is
+ * the last step of a run that failed or ran out of budget.
+ *
+ * `runStarted`'s `success` is copied onto the record. A run checked against an
+ * `infoShown` condition (#7) is checked again here as the Actor loop decides
+ * it, on the page each landed action leaves:
+ * - The last step of a `success`, when it holds only its observation, is the
+ *   step that showed the information, stored as `ShownRunStep`. Its element is
+ *   derived from that observation as the Actor was shown it and from the
+ *   condition (`infoShownIn`); finding none throws.
+ * - Every observation the run went on from, that of a step with an
+ *   `actionPlanned` or a `stepWasted`, is checked when the step before it
+ *   landed its action. One that holds the value throws: the loop ends the run
+ *   on the first such page. This holds for a run that did not succeed too, so
+ *   for each page an action left that the record keeps and the run went on
+ *   from, "it did not show the value" is derived, not claimed.
+ * - No other observation is checked. Step 0's and one after a wasted step
+ *   come from no action. A last step with only its observation under any other
+ *   ending stays incomplete, even when it holds the value: the record of a
+ *   success whose close then failed, which must still fold.
  *
  * A step's simulated time is its `actionPlanned`'s or its `stepWasted`'s, and
- * the run's is the sum over the steps that have one (B3). The fold is the only
- * producer of that sum; the schema does not check it.
+ * the run's is the sum over the steps that have one (B3); a shown step has
+ * none. The fold is the only producer of that sum; the schema does not check
+ * it.
  *
  * A rejected stream throws a `WayfordError` with code `invalid_run_events`,
  * the original error on `cause`. Any other error is a bug and passes through
@@ -980,9 +1130,12 @@ function foldRunEvents(events: readonly RunEvent[]): RunResult {
     throw new Error("a run's events must end with runFinished or runFailed");
   }
 
+  // An information goal's value, which the loop checked on the page each landed action left (#7).
+  const expected = start.success?.type === "infoShown" ? start.success.expected : undefined;
+  const succeeded = terminal.type === "runFinished" && terminal.outcome === "success";
   const steps: RunStep[] = [...drafts.values()]
     .sort((a, b) => a.stepIndex - b.stepIndex)
-    .map((draft) => {
+    .map((draft, i, sorted) => {
       if (
         draft.fullObservation === undefined ||
         draft.urlBefore === undefined ||
@@ -997,7 +1150,8 @@ function foldRunEvents(events: readonly RunEvent[]): RunResult {
         actorObservationText: renderObservationForModel(shown),
         narration: draft.narration,
         startedAt: draft.startedAt,
-        // A step with no actionPerformed was stopped by the run's end, so it ends there.
+        // A step with no actionPerformed ends when the run did: the run stopped it, or, on a
+        // shown step, ended on it.
         endedAt: draft.endedAt ?? terminal.timestamp,
         urlBefore: draft.urlBefore,
         // From actionPlanned or stepWasted, so a complete, a wasted and a planned incomplete step
@@ -1016,6 +1170,30 @@ function foldRunEvents(events: readonly RunEvent[]): RunResult {
               ...(decision === undefined ? {} : { decision }),
             }
           : undefined;
+      if (expected !== undefined) {
+        // The loop checks the page each landed action leaves and ends the run on the first that
+        // shows the value, so no page an action left that the run went on from may show it.
+        const wentOn = planned !== undefined || draft.wasted !== undefined;
+        const ref = infoShownIn(shown, expected);
+        if (wentOn && sorted[i - 1]?.urlAfter !== undefined && ref !== undefined) {
+          throw new Error(
+            `step ${draft.stepIndex} went on from a page that already showed the information in ${ref}; the run ends on the first page an action leaves that shows it`,
+          );
+        }
+        // The last step of a success that holds only its observation is the one that showed it.
+        const onlyObserved = !wentOn && draft.urlAfter === undefined && draft.narration === "";
+        if (succeeded && i === sorted.length - 1 && onlyObserved) {
+          if (ref === undefined) {
+            throw new Error(
+              `step ${draft.stepIndex} ended the run on information shown, but no visible element of its observation holds ${JSON.stringify(expected)}`,
+            );
+          }
+          // Only the type needs the key gone: a step that planned nothing has no time in `base`.
+          const { simulatedMs: _none, ...untimed } = base;
+          const step: ShownRunStep = { ...untimed, narration: "", infoShown: ref };
+          return step;
+        }
+      }
       if (draft.wasted !== undefined) {
         if (planned !== undefined || draft.urlAfter !== undefined) {
           throw new Error(`step ${draft.stepIndex} is wasted but also has an action`);
@@ -1072,6 +1250,7 @@ function foldRunEvents(events: readonly RunEvent[]): RunResult {
   if (start.actorSampling !== undefined) result.actorSampling = start.actorSampling;
   if (start.sweep !== undefined) result.sweep = start.sweep;
   if (start.maxSteps !== undefined) result.maxSteps = start.maxSteps;
+  if (start.success !== undefined) result.success = start.success;
   if (terminal.type === "runFinished" && terminal.limit !== undefined) {
     result.limit = terminal.limit;
   }

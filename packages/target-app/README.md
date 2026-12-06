@@ -1,6 +1,6 @@
 # @wayford/target-app
 
-Quillmere, a small, domain-neutral and fictional "my account" shop to walk. It has one easy goal and one hard one, and query parameters tune the hard link. They set the app, not the persona: the preview sliders and the sweep move a persona's thresholds and leave these fixed (`docs/STACK.md`, "Target app").
+Quillmere, a small, domain-neutral and fictional "my account" shop to walk. It has three goals: an easy one and a hard one, each met by reaching a page, and one met when the persona is shown the information it asks for. Query parameters tune the hard link. They set the app, not the persona: the preview sliders and the sweep move a persona's thresholds and leave these fixed (`docs/STACK.md`, "Target app").
 
 ![Deliveries, with the faint Order archive link outlined](docs/screenshots/04b-deliveries-annotated.png)
 
@@ -23,21 +23,24 @@ The URL contract from `tasks/m0-06-target-app.md`, extended by `tasks/s1-04-targ
 | `/` | `index.html` | home, a big "Your account" link |
 | `/account` | `account.html` | obvious, well-labelled section, and under its heading an icon-only "More options" menu holding "Past orders" (route B's entrance) |
 | `/account/address` | `account/address.html` | **easy goal page** |
-| `/deliveries` | `deliveries.html` | misleadingly labelled section: a big "Delivery address" link, and the low-contrast "Order archive" link at the bottom |
+| `/deliveries` | `deliveries.html` | **arrival goal page**: under "On the way", one line says when the parcel will arrive. Also a misleadingly labelled section: a big "Delivery address" link, and the low-contrast "Order archive" link at the bottom |
 | `/deliveries/archive` | `deliveries/archive.html` | **hard goal page**, linked from three pages: `/deliveries`, the menu on `/account` and `/settings/data` |
 | `/settings` | `settings.html` | on route C, with a small "Your data" link under its heading (route C's entrance). It mentions the order history without linking it |
 | `/settings/data` | `settings/data.html` | what the shop keeps: seven plain links, the second of them "Fulfilment ledger" to the archive |
 
-A path that matches no page or file returns 404 (`appType: "mpa"`), never the home page. A trailing slash is no match either: `/account/` and `/deliveries/?contrast=3` return 404 with an empty body, on `dev` and `preview` alike. No redirect adds the slash or strips it, since the app has no router, so links and start URLs use the paths exactly as listed, and only `/` ends in a slash. Both servers also serve the files themselves (`/deliveries/archive.html` returns the archive page), but the goal globs below match only the extensionless paths, so reaching a `.html` file is not success. `src/dev-server.test.ts` checks this on `dev`; `preview` is still checked by hand.
+A path that matches no page or file returns 404 (`appType: "mpa"`), never the home page. A trailing slash is no match either: `/account/` and `/deliveries/?contrast=3` return 404 with an empty body, on `dev` and `preview` alike. No redirect adds the slash or strips it, since the app has no router, so links and start URLs use the paths exactly as listed, and only `/` ends in a slash. Both servers also serve the files themselves (`/deliveries/archive.html` returns the archive page). `src/dev-server.test.ts` checks this on `dev`; `preview` is still checked by hand. The URL goals' globs below match only the extensionless paths, so reaching a `.html` file meets no URL goal. The information goal never reads the URL, only what a page shows the persona, so `/deliveries.html` can meet it as `/deliveries` does.
 
 ## Goals
 
-Defined in `src/pages.ts` as `GOALS`, a copy of the two tasks in `packages/core/src/fixtures/tasks.json`. `src/goals.test.ts` reads that file and fails when a sentence, a success condition or the order differs. Both succeed on URL alone:
+Defined in `src/pages.ts` as `GOALS`, a copy of the tasks in `packages/core/src/fixtures/tasks.json`, in its order. `src/goals.test.ts` reads that file and fails when a sentence, a success condition or the order differs. The easy and the hard goal succeed on URL alone. The arrival goal is an information goal: it succeeds when an element the persona was shown holds its value, matched as written once whitespace and case are folded (`docs/adr/0006-information-shown.md`).
 
-| Goal | Sentence | `urlMatches` | Route |
+| Goal | Sentence | Success | Route |
 |---|---|---|---|
-| easy | you want to know where your next parcel is going | `**/account/address` | Home → Your account → Delivery address, through large links. Or Home → Deliveries (nav item, or the card's small inline link) → Delivery address (large link). Two clicks either way. |
-| hard | you want to see what you ordered three months ago | `**/deliveries/archive` | Three routes, in `src/pages.ts` as `ROUTES`, each testing a different dimension (see below) |
+| easy | you want to know where your next parcel is going | `urlMatches` `**/account/address` | Home → Your account → Delivery address, through large links. Or Home → Deliveries (nav item, or the card's small inline link) → Delivery address (large link). Two clicks either way. |
+| hard | you want to see what you ordered three months ago | `urlMatches` `**/deliveries/archive` | Three routes, in `src/pages.ts` as `ROUTES`, each testing a different dimension (see below) |
+| arrival | you want to know when your parcel will arrive | `infoShown` `Friday between 10:00 and 14:00` | Home → Deliveries (nav item, or the card's small inline link), where the line under "On the way" holds the value. One click. |
+
+Reaching `/deliveries` does not meet the arrival goal on its own. The Actor loop checks each page an action leaves against what passed the persona's filter, so a persona whose filter cuts that line, 17 px text in a list item, is not shown the value and does not meet the goal.
 
 The hard goal's three routes. Each has an entrance, the one control only that route passes. The entrances to B and C are 28 px boxes: they pass WCAG's 24 px and fall below Vera's 32 px target cut, so P4 closes them for Vera, Milo and Zoya and leaves them open for Ada and Kai.
 
@@ -85,8 +88,8 @@ Every glyph on every page comes from one bundled file, `public/fonts/inter-latin
 - Every link, button and checkbox has a visible text name, except one icon-only control, the kebab, on purpose. It is route B's entrance on `/account`, a button named "More options" by its `aria-label`, with `aria-haspopup="menu"`, `aria-expanded` and `aria-controls`, and its icon is `aria-hidden`. Its menu is a `role="menu"` list of `menuitem` entries, `display: none` until opened, so a closed menu is never measured. It opens in place and pushes the content down, so an open menu covers nothing on the page. Sub-pages mark their section in the nav with `aria-current="location"`.
 - At widths up to 640 px the nav collapses behind one "Menu" button with a three-bar icon and the word "Menu" (`aria-expanded`, `aria-controls`).
 - Text is 17 px, headings 28 and 26 px (18 px in cards). Nav items, the Menu button, the buttons and the kebab's menu items are 46 px tall, and the big links are 18 px text in 50 px boxes. The two entrances, the kebab and "Your data", are 28 px boxes, and the links on `/settings/data` are 30 px tall. Form controls inherit the page font. No fixed size sits on a persona cut (font 16 and 24 px, target 32, 44 and 48 px): on a cut an element passes only because the rules compare with `>=`, and a box there can flip on sub-pixel layout (issue #32). A test keeps it that way. The hard link at its defaults is the one exception, on purpose (see "Parameters").
-- Other elements are below Vera's and Milo's target cuts whatever the parameters: the brand link (27 px tall) and the plain text links such as "Go to deliveries" and "Back to deliveries" (20 px). Both goals stay reachable through the nav and the big links. The checkboxes are 22 px, but each sits in a 46 px tall label that toggles it, and a target is the area a click activates (`docs/RULES.md`, P4, #117). So they clear Vera's and Milo's cuts and, at desktop width, stay below Zoya's 48 px.
-- Four buttons ("Change delivery address", "Request a copy of my data" on `/settings` and `/settings/data`, "Close my account", and "Sign out" in the kebab's menu) do nothing. Neither goal needs them.
+- Other elements are below Vera's and Milo's target cuts whatever the parameters: the brand link (27 px tall) and the plain text links such as "Go to deliveries" and "Back to deliveries" (20 px). All three goals stay reachable through the nav and the big links. The checkboxes are 22 px, but each sits in a 46 px tall label that toggles it, and a target is the area a click activates (`docs/RULES.md`, P4, #117). So they clear Vera's and Milo's cuts and, at desktop width, stay below Zoya's 48 px.
+- Four buttons ("Change delivery address", "Request a copy of my data" on `/settings` and `/settings/data`, "Close my account", and "Sign out" in the kebab's menu) do nothing. No goal needs them.
 - `target-app` imports nothing from the workspace, and no package may import it (`biome.json`). So it has no `src/index.ts`, the barrel the layout in `docs/CONVENTIONS.md` gives a package: its entries are the seven HTML pages and `src/main.ts`.
 - The `typecheck` script runs two TypeScript programs. `tsconfig.json` holds every file, with node types for the tests and `vite.config.ts`, and it is the one editors open. `tsconfig.browser.json` checks `src` without the tests against browser types only, so page code that uses a Node API such as `process` fails the typecheck, even where an editor shows no error.
 
