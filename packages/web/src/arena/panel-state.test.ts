@@ -14,8 +14,10 @@ import {
   NO_SUCCESS,
   type PanelState,
   panelReducer,
+  presetOf,
   presetTaskOf,
   runsRequestOf,
+  sameSuccess,
   seedOf,
   startBlocker,
   storedGoalOf,
@@ -59,20 +61,46 @@ function ready(): PanelState {
   });
 }
 
-test("the presets are tasks.json's goals in file order, labelled by task id: easy then hard", () => {
+test("the presets are the URL tasks of tasks.json, in file order", () => {
+  // A URL pattern is the one kind the panel types, so the presets are the goals that wait for a
+  // page, labelled by task id: easy then hard.
   expect(GOAL_PRESETS).toStrictEqual(
-    bundledTasks.map((task, index) => ({
-      id: task.id,
-      label: ["Easy goal", "Hard goal"][index],
-      sentence: task.goal,
-      startUrl: task.startUrl,
-      success: task.success,
-    })),
+    bundledTasks
+      .filter((task) => task.success.type === "urlMatches")
+      .map((task, index) => ({
+        id: task.id,
+        label: ["Easy goal", "Hard goal"][index],
+        sentence: task.goal,
+        startUrl: task.startUrl,
+        success: task.success,
+      })),
   );
   expect(GOAL_PRESETS.map((preset) => preset.id)).toStrictEqual([
     "task_next-parcel",
     "task_past-order",
   ]);
+  // tasks.json's information goal (#7) waits for a value shown, which the panel cannot type, so it
+  // is no preset.
+  const others = bundledTasks.filter((task) => task.success.type !== "urlMatches");
+  expect(others.map((task) => task.id)).toStrictEqual(["task_parcel-arrival"]);
+  for (const task of others) expect(presetOf(task.id), task.id).toBeUndefined();
+});
+
+test("sameSuccess compares an information goal's expected value", () => {
+  const arrival = { type: "infoShown", expected: "Friday between 10:00 and 14:00" } as const;
+  expect(sameSuccess(arrival, { ...arrival })).toBe(true);
+  // Another value is another condition, and so is one that differs in case alone: a value is
+  // compared as written, as every other field is, though `holdsValue` folds case to match a page.
+  expect(sameSuccess(arrival, { ...arrival, expected: "Saturday between 10:00 and 14:00" })).toBe(
+    false,
+  );
+  expect(sameSuccess(arrival, { ...arrival, expected: "friday between 10:00 and 14:00" })).toBe(
+    false,
+  );
+  // A URL pattern of the same text is another kind, whichever way round.
+  const url = { type: "urlMatches", pattern: arrival.expected } as const;
+  expect(sameSuccess(arrival, url)).toBe(false);
+  expect(sameSuccess(url, arrival)).toBe(false);
 });
 
 test("every goal has a label of its own, so a renamed task id in tasks.json fails here", () => {
@@ -436,7 +464,10 @@ test("storedGoals keeps io's order and leaves a preset's id out", () => {
     storedGoalOf(second),
     storedGoalOf(foreignTask),
   ]);
-  expect(storedGoals(bundledTasks)).toStrictEqual([]);
+  // Only a preset's id is left out. tasks.json's information goal is no preset, so a list that held
+  // it would offer it as a stored goal, its condition fixed. io's lists none: it stores each goal
+  // it checks under an id it mints.
+  expect(storedGoals(bundledTasks).map((goal) => goal.id)).toStrictEqual(["task_parcel-arrival"]);
   expect(storedGoals([])).toStrictEqual([]);
 });
 

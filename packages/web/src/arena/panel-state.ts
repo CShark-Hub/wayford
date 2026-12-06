@@ -13,13 +13,16 @@
  * as arriving there (issue #196). So a sentence edited away from the goal's takes the goal's
  * condition with it, and the person says what counts.
  *
- * What counts is a URL pattern, the one kind the panel types: both goals of the target app wait
- * for a page. A pattern that cannot match by how it starts, such as `/account/address`, is held
- * back before the check by core's `matchableUrlPattern`, the rule the Actor loop refuses it by
- * before its first step. One that starts well but does not compile, a brace left open say, passes
- * the panel, and the loop refuses it before the first step of each run. A stored goal that waits
- * for an element, as the Target screen stores some, keeps its condition fixed (`fixedSuccess`): the
- * panel shows it and sends it, and never types one.
+ * What counts is a URL pattern, the one kind the panel types, so the presets are the tasks of
+ * `tasks.json` that wait for a page. The file's information goal waits for a value shown (#7),
+ * which the panel cannot type, so it is no preset: whether the Race offers it is for #7's second
+ * slice to decide, with the Target screen's third kind. A pattern that cannot match by how it
+ * starts, such as `/account/address`, is held back before the check by core's
+ * `matchableUrlPattern`, the rule the Actor loop refuses it by before its first step. One that
+ * starts well but does not compile, a brace left open say, passes the panel, and the loop refuses
+ * it before the first step of each run. A stored goal that waits for anything else keeps its
+ * condition fixed (`fixedSuccess`): an element, as the Target screen stores some, or information
+ * shown, as `POST /tasks` takes it. The panel shows it and sends it, and never types one.
  */
 import {
   matchableUrlPattern,
@@ -49,7 +52,7 @@ export type Goal = {
   stored?: Task;
 };
 
-/** The labels of the target app's two goals, by task id. */
+/** The labels of the target app's two URL goals, the presets, by task id. */
 const GOAL_LABELS: ReadonlyMap<TaskId, string> = new Map([
   ["task_next-parcel", "Easy goal"],
   ["task_past-order", "Hard goal"],
@@ -58,14 +61,19 @@ const GOAL_LABELS: ReadonlyMap<TaskId, string> = new Map([
 /** The goal the panel opens on: the hard one, the demo's (`docs/DEMO.md` beat 4). */
 export const DEMO_GOAL: TaskId = "task_past-order";
 
-/** Every task of `tasks.json` as a preset, in file order. A preset carries no stored task. */
-export const GOAL_PRESETS: readonly Goal[] = bundledTasks.map((task) => ({
-  id: task.id,
-  label: GOAL_LABELS.get(task.id) ?? "Goal",
-  sentence: task.goal,
-  startUrl: task.startUrl,
-  success: task.success,
-}));
+/**
+ * The tasks of `tasks.json` whose condition is a URL pattern, the one kind the panel types, as
+ * presets, in file order. A preset carries no stored task.
+ */
+export const GOAL_PRESETS: readonly Goal[] = bundledTasks
+  .filter((task) => task.success.type === "urlMatches")
+  .map((task) => ({
+    id: task.id,
+    label: GOAL_LABELS.get(task.id) ?? "Goal",
+    sentence: task.goal,
+    startUrl: task.startUrl,
+    success: task.success,
+  }));
 
 /** A task io has stored as a goal: its goal as the sentence, its start and success as stored. */
 export function storedGoalOf(task: Task): Goal {
@@ -88,10 +96,11 @@ export function storedGoals(tasks: readonly Task[]): Goal[] {
 }
 
 /**
- * The goal's condition when the panel cannot type it, an element or a request, and `undefined`
- * for a URL pattern. Only a stored goal has one: the Target screen stores goals that wait for an
- * element, and a test pins every preset to a URL pattern. The panel holds such a condition fixed:
- * it shows it, keeps it across sentence edits and sends it unchanged.
+ * The goal's condition when the panel cannot type it, an element, a request or information shown,
+ * and `undefined` for a URL pattern. Only a stored goal has one: the Target screen stores goals
+ * that wait for an element, `POST /tasks` stores an information goal as it is given, and every
+ * preset waits for a URL (`GOAL_PRESETS`). The panel holds such a condition fixed: it shows it,
+ * keeps it across sentence edits and sends it unchanged.
  */
 export function fixedSuccess(goal: Goal): SuccessCondition | undefined {
   return goal.success.type === "urlMatches" ? undefined : goal.success;
@@ -107,8 +116,8 @@ export const MIN_PERSONAS = 3;
 export const MAX_PERSONAS = 5;
 
 /**
- * `success` as the field draws it: its URL pattern. An element or a request is a stored goal's
- * fixed condition (`fixedSuccess`), which the field never holds, so its draft is empty.
+ * `success` as the field draws it: its URL pattern. A condition of any other kind is a stored
+ * goal's fixed condition (`fixedSuccess`), which the field never holds, so its draft is empty.
  */
 function draftOf(success: SuccessCondition): string {
   return success.type === "urlMatches" ? success.pattern : "";
@@ -120,7 +129,7 @@ export function successOf(draft: string): SuccessCondition | undefined {
   return pattern === "" ? undefined : { type: "urlMatches", pattern };
 }
 
-/** Whether `draft` is `success` as typed: never so for an element or a request. */
+/** Whether `draft` is `success` as typed: never so for a condition of any other kind. */
 function isSuccess(draft: string, success: SuccessCondition): boolean {
   return success.type === "urlMatches" && draft === success.pattern;
 }
@@ -197,8 +206,13 @@ export function presetOf(id: TaskId): Goal | undefined {
   return GOAL_PRESETS.find((preset) => preset.id === id);
 }
 
-/** Whether `a` and `b` are the one condition: same type, same fields. */
-function sameSuccess(a: SuccessCondition, b: SuccessCondition): boolean {
+/**
+ * Whether `a` and `b` are the one condition: same type, same fields, each as written. A stored task
+ * checked from a preset carries the preset's condition unchanged, so two information goals whose
+ * values differ in case alone are two conditions here, though `holdsValue` folds case when it
+ * matches a page.
+ */
+export function sameSuccess(a: SuccessCondition, b: SuccessCondition): boolean {
   switch (a.type) {
     case "urlMatches":
       return b.type === a.type && b.pattern === a.pattern;
@@ -206,6 +220,8 @@ function sameSuccess(a: SuccessCondition, b: SuccessCondition): boolean {
       return b.type === a.type && b.selector === a.selector;
     case "requestObserved":
       return b.type === a.type && b.method === a.method && b.urlPattern === a.urlPattern;
+    case "infoShown":
+      return b.type === a.type && b.expected === a.expected;
   }
 }
 

@@ -198,7 +198,7 @@ describe("/race?task=: the goal a link opens the panel on", () => {
     expect(statusLines(html)).toContain(`No stored goal ${foreignTask.id}: io answered 502`);
     expect(attributesOf(buttonTag(html, "Hard goal") ?? "")["aria-checked"]).toBe("true");
     expect(lineOf(html)).toContain(
-      "Stored goals are unavailable: io answered 502. The two target-app goals still work.",
+      "Stored goals are unavailable: io answered 502. The easy and the hard goal still work.",
     );
     expectHistoryUnder(html, "Start a race");
   });

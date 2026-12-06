@@ -601,14 +601,15 @@ test("stored goals are listed by host and goal; loading is a skeleton, a failure
   expect(storedSelect(loading)).toBeUndefined();
   expect(loading).toContain('data-slot="skeleton"');
 
-  // Failed: a line naming io's reason, and the presets still offered.
+  // Failed: a line naming io's reason, and the presets still offered. It names them as they are
+  // labelled, not by count: the target app's third goal, its information goal (#7), is no preset.
   const failed = render(initialPanel(), bundledProfiles, {
     status: "failed",
     reason: "io answered 502",
   });
   expect(storedSelect(failed)).toBeUndefined();
   expect(lineOf(failed)).toContain(
-    "Stored goals are unavailable: io answered 502. The two target-app goals still work.",
+    "Stored goals are unavailable: io answered 502. The easy and the hard goal still work.",
   );
   expect(choiceItem(failed, hard.label)["aria-checked"]).toBe("true");
 
@@ -676,6 +677,37 @@ test("a stored goal's element success is a line, not a field: an edited sentence
   expect(attributesOf(button(html, "Check the goal"))).not.toHaveProperty("disabled");
   expect(lineOf(html)).not.toContain(NO_SUCCESS);
   expect(lineOf(html)).toContain("Check the goal first");
+});
+
+/** tasks.json's information goal (#7): no preset, since the panel types URL patterns alone. */
+const infoTask = bundledTasks.find((task) => task.success.type === "infoShown");
+if (infoTask === undefined) throw new Error("tasks.json holds an information goal");
+
+test("an information goal reads Information shown, its value quoted", () => {
+  expect(successText(infoTask.success)).toBe('Information shown: "Friday between 10:00 and 14:00"');
+  // Quoted as JSON quotes a string, so a quote inside the value cannot end it early.
+  expect(successText({ type: "infoShown", expected: 'Shelf "B", row 2' })).toBe(
+    'Information shown: "Shelf \\"B\\", row 2"',
+  );
+  // Posted to POST /tasks, the goal is stored under an id io mints, and the panel offers it as a
+  // stored goal, checked, its condition fixed: a line in mono under the sentence says what counts,
+  // the check's line says the same, and no field asks for a pattern.
+  const stored = storedGoalOf({ ...infoTask, id: "task_01k70f8x2m4n6p8q0r2s4t6v8z" });
+  const html = render(
+    dispatched(initialPanel(), { type: "goalChosen", goal: stored }),
+    bundledProfiles,
+    { status: "listed", goals: [stored] },
+  );
+  const lines = [...html.matchAll(/<p class="[^"]*\bmono text-ink-3">(success · [^<]*)<\/p>/g)];
+  expect(lines.map(([, line]) => decode(line ?? ""))).toStrictEqual([
+    'success · Information shown: "Friday between 10:00 and 14:00"',
+    'success · Information shown: "Friday between 10:00 and 14:00"',
+  ]);
+  expect(html).not.toMatch(/<input[^>]*\sid="arena-success"/);
+  expect(optionsOf(storedSelect(html) ?? "").map((option) => option.text)).toContain(
+    "localhost:5174 · you want to know when your parcel will arrive",
+  );
+  expect(lineOf(html)).not.toContain(NO_SUCCESS);
 });
 
 test("the seed's hint names the backend the race runs on, as the settings dialog picks it", () => {

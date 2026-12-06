@@ -26,8 +26,8 @@ test("the bundled measurement deep-equals measurementFixture", () => {
 });
 
 test("the bundled tasks deep-equal taskFixtures, in file order", () => {
-  // The same two loaders over tasks.json: the arena's presets must be the goals io's runs and the
-  // target app's GOALS are, easy first.
+  // The same two loaders over tasks.json: the arena's presets are drawn from the goals io's runs
+  // and the target app's GOALS are, easy first.
   expect(bundledTasks).toStrictEqual(taskFixtures);
 });
 
