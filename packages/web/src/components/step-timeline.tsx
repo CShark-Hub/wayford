@@ -6,11 +6,13 @@ import { describeAction } from "../runs/replay.js";
 import { markedEnding, OutcomeGlyph, outcomeKind } from "./outcome.js";
 
 /**
- * What a step did, as its link names it: the action performed, `wasted` when no action ran, and
- * for a step the run stopped in, `stopped`, or the action planned and that it never landed.
+ * What a step did, as its link names it: the action performed, `wasted` when no action ran,
+ * `information shown` on the step an information goal ended on, where no action ran either (#7),
+ * and for a step the run stopped in, `stopped`, or the action planned and that it never landed.
  */
 function stepSummary(step: RunStep): string {
   if ("wasted" in step) return "wasted";
+  if ("infoShown" in step) return "information shown";
   if (step.performedAction === undefined) return "stopped";
   const action = describeAction(step.performedAction);
   return "incomplete" in step ? `${action}, never landed` : action;

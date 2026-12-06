@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { type IncompleteRunStep, RunResult } from "@wayford/core";
-import { runResultFixture } from "@wayford/core/fixtures";
+import { infoRunResultFixture, runResultFixture } from "@wayford/core/fixtures";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { runQuery, traceUrl, videoUrl } from "../api/runs.js";
@@ -149,7 +149,7 @@ function captionOf(html: string): string | undefined {
  */
 function cutShort(planned: boolean): RunResult {
   const last = runResultFixture.steps.at(-1);
-  if (last === undefined || "wasted" in last || "incomplete" in last) {
+  if (last === undefined || "wasted" in last || "incomplete" in last || "infoShown" in last) {
     throw new Error("the fixture run ends on a complete step");
   }
   const {
@@ -394,6 +394,16 @@ describe("the steps", () => {
     );
     expect(captionOf(await render(path, cutShort(false)))).toBe(
       "step 4 on /settings · stopped before an action was planned",
+    );
+  });
+
+  test("the shown step's caption names the element: step 1 on /deliveries · information shown in e7 listitem …", async () => {
+    // Named as an action's target is: its ref, then the role and the real name the observation
+    // holds. No action ran, so no page follows.
+    const id = infoRunResultFixture.id;
+    const html = await render(`/runs/${id}?step=1`, infoRunResultFixture, { id });
+    expect(captionOf(html)).toBe(
+      'step 1 on /deliveries · information shown in e7 listitem "1 parcel in transit, expected Friday between 10:00 and 14:00."',
     );
   });
 

@@ -293,8 +293,9 @@ function pipOf(action: Action): Pip | undefined {
  * A lane's track, one pip per step begun (every `stepObserved`), in step order. A step whose action
  * landed is named by `pipOf`; a wasted step is `wasted`. The step observed last, neither landed nor
  * wasted, is `now` while the run has not ended and its stream is not `lost`. Once the run has
- * ended, such a step, which the run stopped in, makes no pip: nothing ran in it. On a lost stream
- * it makes none either: a broken stream says nothing about now, as `laneOutcome` holds. Pure.
+ * ended, such a step, which the run stopped in or, on an information goal, ended on what it showed
+ * (#7), makes no pip: nothing ran in it. On a lost stream it makes none either: a broken stream
+ * says nothing about now, as `laneOutcome` holds. Pure.
  */
 export function stepPips(events: readonly RunEvent[], lost: boolean): Pip[] {
   const observed = new Set<number>();
@@ -444,10 +445,15 @@ export function liveLane(snapshot: RaceSnapshot, id: RunId): LaneFold {
 /**
  * Whether a stored step's action landed: it reached `urlAfter`, which only `actionPerformed` sets.
  * A complete step always has; a cut-short run's last step has only if its action landed before the
- * end; a wasted step ran nothing.
+ * end; a wasted step ran nothing, and nor did the step an information goal ended on (#7).
  */
 function landed(step: RunStep): step is RunStep & { performedAction: Action } {
-  return !("wasted" in step) && step.urlAfter !== undefined && step.performedAction !== undefined;
+  return (
+    !("wasted" in step) &&
+    !("infoShown" in step) &&
+    step.urlAfter !== undefined &&
+    step.performedAction !== undefined
+  );
 }
 
 /**
@@ -474,7 +480,8 @@ export function storedLane(run: RunResult): LaneFold {
       ended: { outcome: run.outcome, ...(run.limit === undefined ? {} : { limit: run.limit }) },
     },
     // As `stepPips` draws an ended run: a wasted step hatched, a landed one named by its action,
-    // and the step the run stopped in, which never landed, none.
+    // and none for the step the run stopped in, which never landed, nor for the step an information
+    // goal ended on, where nothing ran. The steps line still counts both, as the record does.
     pips: steps.flatMap((step): Pip[] => {
       if ("wasted" in step) return [{ kind: "wasted", word: "wasted" }];
       const pip = landed(step) ? pipOf(step.performedAction) : undefined;

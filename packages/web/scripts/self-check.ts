@@ -28,6 +28,7 @@ import {
 import {
   axeScanFixture,
   groundTruthFixture,
+  infoRunResultFixture,
   measurementFixture,
   profileFixture,
   reportFixture,
@@ -631,6 +632,16 @@ export const SELF_CHECK_SCREENS: readonly SelfCheckScreen[] = [
     path: `/runs/${fixtureJevRun.id}`,
     ready: runHeading(fixtureJevRun),
     responses: runDetailResponses(fixtureJevRun, [0]),
+  },
+  {
+    name: "run-detail-shown",
+    // Step 1, the step the information goal ended on (#7), whose own copy is measured and scanned
+    // here. Its page is the one step 0's action left, and no action ran on it, so only step 0's
+    // screenshot is asked for. The info run stays out of `fixtureRuns`, as the Jev run does, so
+    // the archive's list and its counts stay as they are.
+    path: `/runs/${infoRunResultFixture.id}?step=1`,
+    ready: runHeading(infoRunResultFixture),
+    responses: runDetailResponses(infoRunResultFixture, [0]),
   },
 ];
 

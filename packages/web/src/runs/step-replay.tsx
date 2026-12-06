@@ -148,12 +148,12 @@ export function targetOf(
 
 /**
  * The action a step landed and the element it named: only for a step whose action landed and names
- * a ref the observation holds. A wasted step ran nothing, and an incomplete one's action never
- * landed, so neither has one. The click point and the marked line both follow it, so the two
- * never disagree.
+ * a ref the observation holds. A wasted step ran nothing, an incomplete one's action never landed,
+ * and the step an information goal ended on ran nothing either (#7), so none of them has one. The
+ * click point and the marked line both follow it, so the two never disagree.
  */
 function landing(step: RunStep): { action: Action; element: ObservedElement } | undefined {
-  if ("wasted" in step || "incomplete" in step) return undefined;
+  if ("wasted" in step || "incomplete" in step || "infoShown" in step) return undefined;
   const element = targetOf(step.fullObservation, step.performedAction);
   return element === undefined ? undefined : { action: step.performedAction, element };
 }
@@ -359,9 +359,13 @@ function ShotFigure({
   );
 }
 
-/** Why a step has no "After" screenshot, for each kind of step that may lack one. */
+/**
+ * Why a step has no "After" screenshot, for each kind of step that may lack one. A shown step never
+ * has one: its page is the one the step before left, which the Observed screenshot already shows.
+ */
 function noAfterCaption(step: RunStep): string {
   if ("wasted" in step) return "No action ran";
+  if ("infoShown" in step) return "No action ran: the run ended on what this page showed";
   if ("incomplete" in step) return "The run stopped before the action landed";
   return "No screenshot was kept after this step's action";
 }
@@ -642,8 +646,9 @@ function Rolls({ dice }: { dice: readonly DiceRoll[] }) {
 }
 
 /**
- * The step's actions: on a wasted step the refused answers, else the action proposed and the one
- * the dice made of it, or a line saying none was planned.
+ * The step's actions: on a wasted step the refused answers; on the step an information goal ended
+ * on, a line saying none ran and why; else the action proposed and the one the dice made of it, or
+ * a line saying none was planned.
  */
 function Actions({ step }: { step: RunStep }) {
   if ("wasted" in step) {
@@ -665,6 +670,13 @@ function Actions({ step }: { step: RunStep }) {
           </Detail>
         </Details>
       </>
+    );
+  }
+  if ("infoShown" in step) {
+    return (
+      <p className="body">
+        No action: this page showed the information, so the run ended without asking the model
+      </p>
     );
   }
   // Core stores the two actions and the dice together or not at all.
@@ -708,8 +720,9 @@ function Evidence({ run, step }: { run: RunResult; step: RunStep }) {
   const fallback: Tab = decision === undefined ? "filtered" : "jev";
   const tab =
     picked === undefined || (picked === "jev" && decision === undefined) ? fallback : picked;
-  // A wasted step ran no action, so it rolled no die; nor did a step cut short before planning.
-  const dice = "wasted" in step ? [] : (step.dice ?? []);
+  // A wasted or a shown step ran no action, so it rolled no die; nor did a step cut short before
+  // planning.
+  const dice = "wasted" in step || "infoShown" in step ? [] : (step.dice ?? []);
   return (
     <Tabs.Root
       value={tab}
@@ -800,8 +813,13 @@ export function modelReadMeta(
  * title and closing note fixed and the text scrolling between them. The text opens on the marked
  * line, centred, since that line is what the step did, or at its top when no line is marked. The
  * replay draws a new panel for each step, so each step opens this way.
+ *
+ * On the step an information goal ended on, the loop asked no model (#7): the text is what the
+ * model would have read had the run gone on, and the title and the closing note say so, since no
+ * prompt held it. No action landed there, so no line is marked.
  */
 function ModelRead({ step }: { step: RunStep }) {
+  const shownStep = "infoShown" in step;
   const { fullObservation: observation, actorObservationText: text } = step;
   const shown = observation.elements.filter((element) => element.ref !== undefined).length;
   const landed = landing(step);
@@ -827,7 +845,7 @@ function ModelRead({ step }: { step: RunStep }) {
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2">
         <h3 id={HEADING.modelRead} className="title text-ink">
-          What the model read
+          {shownStep ? "What the model would read" : "What the model read"}
         </h3>
         <p className="ml-auto mono text-ink-3">{modelReadMeta(shown, observation)}</p>
       </div>
@@ -862,7 +880,9 @@ function ModelRead({ step }: { step: RunStep }) {
         })}
       </ol>
       <p className="border-t border-line px-4 py-2 body text-ink-3">
-        The page part of the prompt, as stored.
+        {shownStep
+          ? "The page part of the prompt the model would have read, as stored."
+          : "The page part of the prompt, as stored."}
       </p>
     </section>
   );
@@ -933,8 +953,9 @@ function Narration({ run, step }: { run: RunResult; step: RunStep }) {
 
 /**
  * A step's narration as the card prints it: its words, or on a wasted step each refused answer's,
- * after the action it named. Run detail's narration list prints every step of the run with it
- * (#197), so the words read the same in both.
+ * after the action it named. The step an information goal ended on asked no model (#7), so it has
+ * no words and reads as any step with none. Run detail's narration list prints every step of the
+ * run with it (#197), so the words read the same in both.
  */
 export function StepNarration({ step, jev }: { step: RunStep; jev: boolean }) {
   if (!("wasted" in step)) return <NarrationText text={step.narration} jev={jev} />;
