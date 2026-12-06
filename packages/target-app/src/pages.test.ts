@@ -20,6 +20,19 @@ function visibleText(markup: string): string {
     .trim();
 }
 
+/** A text as core's `holdsValue` folds it: each run of whitespace one space, trimmed, lower case. */
+const fold = (text: string): string => text.replace(/\s+/gu, " ").trim().toLowerCase();
+
+/**
+ * The visible text of each heading, paragraph and list item in some markup, one entry per block: a
+ * block nested in another is part of its parent's entry.
+ */
+function textBlocks(markup: string): string[] {
+  return [...markup.matchAll(/<(h[1-6]|p|li)\b[^>]*>([\s\S]*?)<\/\1>/g)].map((m) =>
+    visibleText(m[2] ?? ""),
+  );
+}
+
 /** One attribute's value, or `undefined` when it is absent. `href` does not match `data-href`. */
 function attr(attrs: string, name: string): string | undefined {
   return new RegExp(`(?:^|\\s)${name}=["']([^"']*)["']`).exec(attrs)?.[1];
@@ -124,7 +137,7 @@ describe("URL contract", () => {
     }
   });
 
-  test("both goal pages are reachable from home", () => {
+  test("every goal page is reachable from home", () => {
     const seen = reachable();
     for (const goal of GOALS) expect(seen).toContain(goal.path);
   });
@@ -223,10 +236,31 @@ describe("URL contract", () => {
     expect(found.sort(byPage)).toEqual(last.sort(byPage));
   });
 
-  test("goal patterns are `**` plus their path, and no other contract path ends that way", () => {
-    for (const goal of GOALS) {
+  test("URL goal patterns are `**` plus their path, and no other contract path ends that way", () => {
+    const urlGoals = GOALS.filter((goal) => "pattern" in goal);
+    // Not vacuous: the easy and the hard goal are the URL goals.
+    expect(urlGoals.map((goal) => goal.id)).toEqual(["easy", "hard"]);
+    for (const goal of urlGoals) {
       expect(goal.pattern).toBe(`**${goal.path}`);
       expect(paths.filter((p) => p.endsWith(goal.path))).toEqual([goal.path]);
+    }
+  });
+
+  // The Actor loop meets an information goal when one element the persona was shown holds the
+  // value, so a value split across two blocks of text is never met
+  // (`docs/adr/0006-information-shown.md`, "Consequences"). Here the folded value need only occur
+  // in a block: the whole-value rule is core's `holdsValue`, which agent's
+  // `actor-loop.browser.test.ts` runs on this page.
+  test("the information goal's page contains its value, folded, within one block of text", () => {
+    const infoGoals = GOALS.filter((goal) => "expected" in goal);
+    // Not vacuous: the arrival goal is the information goal.
+    expect(infoGoals.map((goal) => goal.id)).toEqual(["arrival"]);
+    for (const goal of infoGoals) {
+      const file = PAGES.find((page) => page.path === goal.path)?.file ?? "";
+      expect(file, goal.id).not.toBe("");
+      expect(textBlocks(html(file)).map(fold), file).toContainEqual(
+        expect.stringContaining(fold(goal.expected)),
+      );
     }
   });
 });

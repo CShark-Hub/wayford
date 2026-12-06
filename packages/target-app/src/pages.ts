@@ -19,16 +19,42 @@ export const PAGES: readonly Page[] = [
   { path: "/settings/data", file: "settings/data.html" },
 ];
 
-export interface Goal {
-  id: "easy" | "hard";
+/** What every goal has, whichever condition decides it. */
+interface GoalBase {
   /** Documentation only: the goal sentence from the contract, mirrored in core `tasks.json`. */
   sentence: string;
-  /** Playwright glob for `urlMatches`. */
-  pattern: string;
+  /** The page that holds the goal: the one a URL goal reaches, or the one that shows the value. */
   path: string;
 }
 
-/** A copy of the two tasks in core `tasks.json`, easy first. `goals.test.ts` keeps them equal. */
+/** A goal met by reaching a page: core's `urlMatches`. */
+export interface UrlGoal extends GoalBase {
+  id: "easy" | "hard";
+  /** Playwright glob for `urlMatches`. */
+  pattern: string;
+}
+
+/**
+ * A goal met when the persona is shown a value: core's `infoShown` (#7). The Actor loop checks it
+ * on what the persona was shown of each page an action left, never on the URL.
+ */
+export interface InfoGoal extends GoalBase {
+  id: "arrival";
+  /** The text a visible element must hold, for `infoShown`. */
+  expected: string;
+}
+
+/**
+ * A URL goal, with `pattern`, or an information goal, with `expected`. Each kind has its own ids,
+ * so the compiler checks a goal against the one kind its id names: a goal that holds both
+ * conditions, or the other kind's, does not compile.
+ */
+export type Goal = UrlGoal | InfoGoal;
+
+/**
+ * A copy of the tasks in core `tasks.json`, in its order: the two URL goals, easy first, then the
+ * information goal. `goals.test.ts` keeps them equal.
+ */
 export const GOALS: readonly Goal[] = [
   {
     id: "easy",
@@ -41,6 +67,12 @@ export const GOALS: readonly Goal[] = [
     sentence: "you want to see what you ordered three months ago",
     pattern: "**/deliveries/archive",
     path: "/deliveries/archive",
+  },
+  {
+    id: "arrival",
+    sentence: "you want to know when your parcel will arrive",
+    expected: "Friday between 10:00 and 14:00",
+    path: "/deliveries",
   },
 ];
 
