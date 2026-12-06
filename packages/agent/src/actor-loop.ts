@@ -421,8 +421,9 @@ async function walk(loop: Loop): Promise<Finish> {
   const expected = success.type === "infoShown" ? success.expected : undefined;
   // That page as `peek` measured it, when it missed: the next step's observation, so no page an
   // action left is measured twice. Used once: a wasted step's next observation is measured
-  // afresh, since no action landed.
-  let peeked: Peek | undefined;
+  // afresh, since no action landed. A page that is not http(s) gives no peek, and the next step's
+  // `observe` fails on it as before.
+  let peeked: FullObservation | undefined;
   for (let k = 0; ; k++) {
     // B4 reads the target's size and the controls around it off the step's evidence, `full`;
     // the model is shown `shown` alone.
@@ -480,10 +481,10 @@ async function walk(loop: Loop): Promise<Finish> {
       // and dropped when a check below ends the run.
       if (expected !== undefined) {
         peeked = await peek(loop, k + 1);
-        const hit =
-          "observation" in peeked &&
-          infoShownIn(toActorObservation(peeked.observation), expected) !== undefined;
-        if (hit) {
+        if (
+          peeked !== undefined &&
+          infoShownIn(toActorObservation(peeked), expected) !== undefined
+        ) {
           await observe(loop, k + 1, peeked);
           return { outcome: "success" };
         }
@@ -522,18 +523,22 @@ function ranOut(loop: Loop, k: number, limit: RunLimit, simulatedMs: number): Fi
  * 1. Observe: the page measured once it holds still, perceived through the persona's thresholds,
  * and emitted whole as evidence. Returns that evidence; the loop derives what the model is shown.
  *
- * Given a peek, it emits the peek's observation, or throws its failure, and measures nothing: on
- * an information goal, the page an action left was measured once already, to be checked (#7).
+ * Given a peek, it emits the peek's observation and measures nothing: on an information goal, the
+ * page an action left was measured once already, to be checked (#7).
  */
-async function observe(loop: Loop, k: number, peeked?: Peek): Promise<FullObservation> {
-  const looked = peeked ?? (await peek(loop, k));
-  if ("failure" in looked) throw looked.failure;
-  loop.emit({ type: "stepObserved", stepIndex: k, observation: looked.observation });
-  return looked.observation;
+async function observe(loop: Loop, k: number, peeked?: FullObservation): Promise<FullObservation> {
+  const observation = peeked ?? (await peek(loop, k));
+  if (observation === undefined) {
+    // A browser error page or about:blank cannot be measured (`FullObservation.url` is an
+    // `HttpUrl`), and the loop never steps back on the persona's behalf.
+    throw new WayfordError(
+      "off_http_page",
+      `step ${k} cannot observe ${loop.run.page.url()}: the filter measures only http(s) pages`,
+    );
+  }
+  loop.emit({ type: "stepObserved", stepIndex: k, observation });
+  return observation;
 }
-
-/** What `peek` found: step `k`'s observation, or the failure that step's `observe` throws. */
-type Peek = { observation: FullObservation } | { failure: WayfordError };
 
 /**
  * The page as step `k` observes it, and emits nothing: measured once it holds still and perceived
@@ -542,30 +547,23 @@ type Peek = { observation: FullObservation } | { failure: WayfordError };
  * are one measurement, perceived once: the peek draws nothing, and `perceive` is a pure function of
  * the measurement, the profile and the run seed (F5 AC1).
  *
- * A page that is not http(s) is not measured: the peek keeps the `off_http_page` failure, which the
- * next step's `observe` throws, so a give-up, the cap or the budget still ends the run first. It
- * catches nothing: a measure that throws ends the run, as `land`'s failed settle does
- * (`docs/CONVENTIONS.md`, "Errors").
+ * `undefined` for a page that is not http(s), which is never measured: the next step's `observe`
+ * fails on it, so a give-up, the cap or the budget still ends the run first. It catches nothing: a
+ * measure that throws ends the run, as `land`'s failed settle does (`docs/CONVENTIONS.md`,
+ * "Errors").
  */
-async function peek(loop: Loop, k: number): Promise<Peek> {
+async function peek(loop: Loop, k: number): Promise<FullObservation | undefined> {
   const { page, isMobile } = loop.run;
-  // A browser error page or about:blank cannot be measured (`FullObservation.url` is an
-  // `HttpUrl`), and the loop never steps back on the persona's behalf.
-  const url = page.url();
-  if (!HttpUrl.safeParse(url).success) {
-    const why = `step ${k} cannot observe ${url}: the filter measures only http(s) pages`;
-    return { failure: new WayfordError("off_http_page", why) };
-  }
+  if (!HttpUrl.safeParse(page.url()).success) return undefined;
   const { measurement, skipped } = await settled(loop, async () => ({
     measurement: await collect(page, { isMobile }),
   }));
   noteSkipped(loop, k, skipped);
   // `perceive` does not know the step, and the fold rejects an observation of another one.
-  const observation: FullObservation = {
+  return {
     ...perceive(measurement, loop.profile, loop.seed, { jargon: loop.jargon }),
     stepIndex: k,
   };
-  return { observation };
 }
 
 /**

@@ -79,6 +79,13 @@ import {
   useServedApp,
 } from "./test-support.js";
 
+// `perceive` as it is, counted: the loop perceives each page it measures once, so a test can count
+// its measures (#7, the peek).
+vi.mock("@wayford/filter", async (importOriginal) => {
+  const filter = await importOriginal<typeof import("@wayford/filter")>();
+  return { ...filter, perceive: vi.fn(filter.perceive) };
+});
+
 useServedApp();
 
 /** What `n` answers cost. */
@@ -1270,6 +1277,33 @@ describe("an information goal (#7)", () => {
       const shown = toActorObservation(stepAt(result, i).fullObservation);
       expect(infoShownIn(shown, expectedOf(task)), `step ${i}`).toBeDefined();
     }
+  });
+
+  test("each page is measured once: a missed peek is the next step's observation, and a URL goal never peeks", async () => {
+    const perceived = vi.mocked(perceive);
+    /** One of Ada's runs, and how many pages the loop perceived in it: one per measure. */
+    const counted = async (task: Task, answers: readonly unknown[]) => {
+      perceived.mockClear();
+      const walked = await walk({ profile: profileFixture("prof_ada"), task, answers });
+      return { ...walked, measures: perceived.mock.calls.length };
+    };
+    const observed = ({ events }: Walked) => events.filter((e) => e.type === "stepObserved").length;
+
+    // /account misses, so its peek is step 1's observation, perceived once, never again.
+    const info = await counted(arrival(), [
+      click("link", "Your account"),
+      click("link", "Deliveries"),
+      GIVE_UP,
+    ]);
+    expect(kinds(info.result)).toStrictEqual(["complete", "complete", "shown"]);
+    expect(info.measures).toBe(3);
+    expect(info.measures).toBe(observed(info));
+    // A URL goal never peeks. A peek kept for the next step costs no measure, so the run ends right
+    // after an action lands, where a peek would be one measure more: its give-up.
+    const url = await counted(taskOf("task_next-parcel"), [click("link", "Your account"), GIVE_UP]);
+    expect(url.result.outcome).toBe("gave_up");
+    expect(url.measures).toBe(2);
+    expect(url.measures).toBe(observed(url));
   });
 
   test("a kept peek is used once: a wasted step's next observation is measured afresh", async () => {

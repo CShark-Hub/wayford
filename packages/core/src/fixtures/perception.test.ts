@@ -14,7 +14,6 @@ import { FullObservation, type ObservedElement, type PerceptionDecision } from "
 import { METRIC_NAMES, type MetricName, type PerceptionState, type RuleId } from "../primitives.js";
 import type { Perception } from "../profile.js";
 import {
-  cardLinkObservedElement,
   infoRunEventFixtures,
   infoRunResultFixture,
   observationFixture,
@@ -113,17 +112,13 @@ function stateMismatches(
  * Every cut RULES gives that no decision stores, one line each: a value measured below a threshold
  * the profile sets, with no decision on that metric. `stateMismatches` reads only the decisions an
  * element stores, so an element with none, one added by hand among them, is checked here: RULES
- * must leave it visible. A control drawn in parts (#124) carries the worst of its parts' metrics,
- * and its text is cut part by part, so a decision on one of its parts stores the cut.
+ * must leave it visible.
  */
 function unstoredCuts(observations: readonly FullObservation[], perception: Perception): string[] {
   const found: string[] = [];
   for (const observation of observations) {
     for (const element of observation.elements) {
-      const stored = [
-        ...perceptionDecisions(element),
-        ...(element.parts ?? []).flatMap((part) => part.decisions),
-      ];
+      const stored = perceptionDecisions(element);
       for (const metric of METRIC_NAMES) {
         const cut = perception[metric];
         const value = element.metrics[metric];
@@ -247,14 +242,6 @@ describe("perception decisions in the fixtures", () => {
     expect(unstoredCuts([small], perception)).toEqual([
       "step 1 main//listitem:1 parcel in transit, expected Friday between 10:00 and 14:00.: fontPx 12 is below 16, and no decision stores the cut",
     ]);
-    // A control drawn in parts carries its worst part's 14 px, and the cut is stored on that part.
-    const card = FullObservation.parse({
-      ...shown,
-      hiddenCount: 0,
-      belowFoldCount: 0,
-      elements: [cardLinkObservedElement],
-    });
-    expect(unstoredCuts([card], perception)).toEqual([]);
   });
 
   test("the roll issue #77 found at step 2, 0.44, fails both checks", () => {
