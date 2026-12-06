@@ -123,7 +123,7 @@ Why: a model that just did something will confirm it did it well. And variance p
 
 The Extractor must **actively strip paths** out of user stories, since those are full of screen names. A task containing the path measures instruction-following, not wayfinding.
 
-Every task has a deterministic success condition (URL / DOM element / request), not "the agent says it worked".
+Every task has a deterministic success condition (URL / DOM element / request / information shown), not "the agent says it worked".
 
 ### Every verdict clickable through to evidence
 
