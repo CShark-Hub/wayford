@@ -382,6 +382,13 @@ const TARGET_RUNS = [1, 2, 3].flatMap((seed) =>
   })),
 );
 
+/** The hard-goal run as a contrast sweep stored it, so its header carries the sweep's link. */
+const SWEPT_RUN: RunResult = {
+  ...runResultFixture,
+  id: "run_vera-hard-swept",
+  sweep: { sweepId: "swp_vera-contrast", axis: "contrast", value: 4.5 },
+};
+
 /** The Boundary is drawn once its headline shows. */
 const BOUNDARY_READY = 'main h1:has-text("Under half get through")';
 
@@ -631,6 +638,12 @@ export const SELF_CHECK_SCREENS: readonly SelfCheckScreen[] = [
     path: `/runs/${fixtureJevRun.id}`,
     ready: runHeading(fixtureJevRun),
     responses: runDetailResponses(fixtureJevRun, [0]),
+  },
+  {
+    name: "run-detail-sweep",
+    path: `/runs/${SWEPT_RUN.id}`,
+    ready: runHeading(SWEPT_RUN),
+    responses: runDetailResponses(SWEPT_RUN, [0]),
   },
 ];
 

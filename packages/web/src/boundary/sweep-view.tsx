@@ -18,7 +18,15 @@ import { slotOf, slotStyle } from "../avatar/slots.js";
 import { bundledProfiles } from "../bundled-fixtures.js";
 import { PersonaAvatar, PersonaChip, personaLabel } from "../components/persona-avatar.js";
 import { SEGMENT_GROUP, segmentItem } from "../components/segmented-control.js";
-import { AXIS_COPY, BOUNDARY_PRESETS, gridOf, proseValue, rangeLabel, seedsLabel } from "./axis.js";
+import {
+  AXIS_COPY,
+  BOUNDARY_PRESETS,
+  gridOf,
+  proseValue,
+  proseWithUnit,
+  rangeLabel,
+  seedsLabel,
+} from "./axis.js";
 import { readSweep, type SweepReading } from "./reading.js";
 import { SweepChart } from "./sweep-chart.js";
 import { ValueRuns } from "./value-runs.js";
@@ -76,12 +84,6 @@ export function AxisSwitch({ value }: { value?: SweepAxis | undefined }) {
       </ul>
     </nav>
   );
-}
-
-/** A value in prose with its unit: "3:1", "10 elements". */
-function proseWithUnit(axis: SweepAxis, value: number): string {
-  const { unit } = AXIS_COPY[axis];
-  return unit === "" ? proseValue(axis, value) : `${proseValue(axis, value)} ${unit}`;
 }
 
 /** The headline's words for a stop: "a run errored", "2 runs errored". */

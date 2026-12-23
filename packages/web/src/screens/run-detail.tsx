@@ -13,13 +13,14 @@
  * marks take its colour, and nothing else does.
  */
 import { useQuery } from "@tanstack/react-query";
-import { createRoute } from "@tanstack/react-router";
-import type { RunResult, RunStep } from "@wayford/core";
+import { createRoute, Link } from "@tanstack/react-router";
+import type { RunResult, RunStep, RunSweep } from "@wayford/core";
 import { cn } from "cn";
 import { Copy, Download } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { runQuery, traceUrl, videoUrl } from "../api/runs.js";
 import { slotOf, slotStyle } from "../avatar/slots.js";
+import { AXIS_COPY, proseWithUnit } from "../boundary/axis.js";
 import { bundledProfiles } from "../bundled-fixtures.js";
 import { Banner } from "../components/banner.js";
 import { Outcome, outcomeKind } from "../components/outcome.js";
@@ -138,6 +139,25 @@ function planned(run: RunResult): boolean {
   return run.steps.some((step) => "proposedAction" in step && step.proposedAction !== undefined);
 }
 
+/**
+ * What a swept run ran at, "contrast threshold 4.5:1", linking to the Boundary's runs at that value:
+ * the persona in the heading is its bundle with this one field moved.
+ */
+function SweepFact({ sweep }: { sweep: RunSweep }) {
+  return (
+    <Fact term="sweep">
+      <Link
+        to="/boundary/$sweepId"
+        params={{ sweepId: sweep.sweepId }}
+        search={{ value: sweep.value }}
+        className="inline-flex min-h-(--target-min) items-center text-ink underline underline-offset-4"
+      >
+        {`${AXIS_COPY[sweep.axis].name} ${proseWithUnit(sweep.axis, sweep.value)}`}
+      </Link>
+    </Fact>
+  );
+}
+
 /** A file of the run to save, as an outlined button with the download icon. */
 function DownloadLink({ href, children }: { href: string; children: string }) {
   return (
@@ -188,6 +208,7 @@ function Header({ run }: { run: RunResult }) {
           <Fact term="cost">{costLine(run.cost)}</Fact>
           {planned(run) ? <Fact term="backend">{backendOf(run)}</Fact> : null}
           <Fact term="actor">{run.modelIds.actor}</Fact>
+          {run.sweep === undefined ? null : <SweepFact sweep={run.sweep} />}
           <Fact term="task">{run.taskId}</Fact>
           <Fact term="start">
             <span className="break-all">{run.startUrl}</span>

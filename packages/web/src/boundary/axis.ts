@@ -101,6 +101,12 @@ export const AXIS_COPY: Record<
   },
 };
 
+/** A value in prose with its unit: "3:1", "10 elements". */
+export function proseWithUnit(axis: SweepAxis, value: number): string {
+  const { unit } = AXIS_COPY[axis];
+  return unit === "" ? proseValue(axis, value) : `${proseValue(axis, value)} ${unit}`;
+}
+
 /** The meta line's range: the axis and its grid's ends, laxest first, "contrast 1.5–4.5:1". */
 export function rangeLabel(sweep: Sweep): string {
   const grid = gridOf(sweep);

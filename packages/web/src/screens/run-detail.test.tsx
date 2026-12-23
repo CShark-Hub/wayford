@@ -287,6 +287,41 @@ describe("the header", () => {
   });
 });
 
+describe("a run from a sweep", () => {
+  test("names the threshold it ran at after the actor, linking to the Boundary at that value", async () => {
+    const run = RunResult.parse({
+      ...runResultFixture,
+      sweep: { sweepId: "swp_vera-contrast", axis: "contrast", value: 4.5 },
+    });
+    const header = headerOf(await render(`/runs/${RUN_ID}`, run));
+    const facts = detailsOf(header);
+    expect(Object.keys(facts).slice(-4)).toEqual(["actor", "sweep", "task", "start"]);
+    expect(facts.sweep).toBe("contrast threshold 4.5:1");
+    const links = linksReading(header, "contrast threshold 4.5:1");
+    expect(links.map((link) => attributesOf(link).href)).toEqual([
+      "/boundary/swp_vera-contrast?value=4.5",
+    ]);
+  });
+
+  test("names an attention cap in elements", async () => {
+    const run = RunResult.parse({
+      ...runResultFixture,
+      profileId: "prof_kai",
+      sweep: { sweepId: "swp_kai-max-elements", axis: "maxElements", value: 10 },
+    });
+    const header = headerOf(await render(`/runs/${RUN_ID}`, run));
+    expect(detailsOf(header).sweep).toBe("attention cap 10 elements");
+    const links = linksReading(header, "attention cap 10 elements");
+    expect(links.map((link) => attributesOf(link).href)).toEqual([
+      "/boundary/swp_kai-max-elements?value=10",
+    ]);
+  });
+
+  test("a run outside a sweep names none", async () => {
+    expect(detailsOf(headerOf(await render(`/runs/${RUN_ID}`)))).not.toHaveProperty("sweep");
+  });
+});
+
 describe("the backend the facts name", () => {
   test("llm for a run whose steps carry no decision", () => {
     expect(backendOf(runResultFixture)).toBe("llm");
